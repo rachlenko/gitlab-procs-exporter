@@ -81,6 +81,12 @@ func (hs *HistoryStore) AddSample(sample ProcessSample) {
 		}
 	}
 	if key == "" {
+		// PID reuse within one interval: close the previous process's series.
+		if prevKey, ok := hs.activeKeys[sample.PID]; ok {
+			if prev := hs.processes[prevKey]; len(prev) > 0 {
+				prev[len(prev)-1].IsActive = false
+			}
+		}
 		key = formatProcessKey(sample.PID, sample.CreateTime)
 		hs.activeKeys[sample.PID] = key
 	}

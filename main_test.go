@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -204,9 +205,11 @@ func TestScrapeReusesCachedMetadata(t *testing.T) {
 		t.Skip("own PID not found in initial scrape cache; skipping metadata reuse assertion")
 	}
 
-	// Override cached metadata in-place
+	// Override the cached name in-place. The cmdline is left intact: a changed
+	// cmdline is treated as exec and refreshes the entry (see
+	// TestRefreshIfExecdUpdatesStaleEntry), an unchanged one reuses the cache.
 	entry.name = "custom-cached-test-name"
-	entry.cmdline = "custom-cached-cmdline"
+	wantCmdline := entry.cmdline
 
 	scrape(store, cache, false)
 
@@ -218,8 +221,8 @@ func TestScrapeReusesCachedMetadata(t *testing.T) {
 			if s.Name != "custom-cached-test-name" {
 				t.Errorf("expected sample to reuse cached name %q, got %q", "custom-cached-test-name", s.Name)
 			}
-			if s.CmdLine != "custom-cached-cmdline" {
-				t.Errorf("expected sample to reuse cached cmdline %q, got %q", "custom-cached-cmdline", s.CmdLine)
+			if s.CmdLine != wantCmdline {
+				t.Errorf("expected sample to reuse cached cmdline %q, got %q", wantCmdline, s.CmdLine)
 			}
 		}
 	}
@@ -1001,5 +1004,54 @@ func TestRunHonoursMaxLabelBytesAndStopsCleanly(t *testing.T) {
 		buf := make([]byte, 1<<16)
 		n := runtime.Stack(buf, true)
 		t.Errorf("goroutines leaked after run: before=%d after=%d\n%s", before, after, buf[:n])
+	}
+}
+
+func TestScrapePidsUnreadablePidIsMarkedInactive(t *testing.T) {
+	store := exporter.NewHistoryStore()
+	cache := make(map[int32]*procEntry)
+	self := int32(os.Getpid()) //nolint:gosec // G115: a PID always fits in int32
+
+	scrapePids(store, cache, []int32{self}, false, liveProcessEntry)
+	if len(store.GetActiveProcesses()) != 1 {
+		t.Fatal("expected self to be active after first scrape")
+	}
+
+	failing := func(map[int32]*procEntry, int32, bool, time.Time) (*procEntry, error) {
+		return nil, os.ErrPermission
+	}
+	scrapePids(store, cache, []int32{self}, false, failing)
+	if n := len(store.GetActiveProcesses()); n != 0 {
+		t.Errorf("unreadable PID must be closed, still %d active", n)
+	}
+	if _, ok := cache[self]; ok {
+		t.Error("cache entry must be evicted on lookup failure")
+	}
+}
+
+func TestScrapeNoKeyChurnAcrossScrapes(t *testing.T) {
+	store := exporter.NewHistoryStore()
+	cache := make(map[int32]*procEntry)
+	self := int32(os.Getpid()) //nolint:gosec // G115: a PID always fits in int32
+	for range 3 {
+		scrapePids(store, cache, []int32{self}, false, liveProcessEntry)
+	}
+	h := store.QueryHistory("pid", strconv.Itoa(int(self)))
+	if len(h) != 1 {
+		t.Errorf("expected a single history key across scrapes, got %d", len(h))
+	}
+}
+
+func TestRefreshIfExecdUpdatesStaleEntry(t *testing.T) {
+	cache := make(map[int32]*procEntry)
+	entry, err := liveProcessEntry(cache, int32(os.Getpid()), false, time.Now()) //nolint:gosec // G115: a PID always fits in int32
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := entry.cmdline
+	entry.cmdline, entry.name = "stale cmdline", "stale"
+	refreshIfExecd(entry)
+	if entry.cmdline != want || entry.name == "stale" {
+		t.Errorf("entry not refreshed: cmdline=%q name=%q", entry.cmdline, entry.name)
 	}
 }

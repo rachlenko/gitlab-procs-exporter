@@ -102,12 +102,12 @@ Findings: PID reuse leaves the old sample `is_active`; unreadable reused PID kee
 **Files:**
 - Modify: `exporter/history.go`, `exporter/history_test.go`, `main.go`, `main_test.go`
 
-- [ ] 1. RED: `history_test.go` test where PID P is reused with a different `CreateTime` within one interval; assert the old key's last sample becomes `IsActive=false` and only one key is active for P.
-- [ ] 2. GREEN: in `AddSample`, when replacing `activeKeys[pid]` with a different key, mark the previous key's last sample inactive.
-- [ ] 3. In `scrape()`, mark a PID active only after a successful sample; on `liveProcessEntry` failure evict the cache entry and let `MarkInactive` close the old series. Test with a fake/failing lookup.
-- [ ] 4. Remove the `now` fallback for `CreateTime`; return an error and skip the sample. Test no key churn across scrapes.
-- [ ] 5. Detect `exec`: cheaply re-read cmdline per scrape (or compare comm/exe); on change refresh the `procEntry` and invalidate the collector label cache entry for that key. Test with an entry whose cmdline changes.
-- [ ] 6. Run: `go test -race ./exporter/ . && make lint`.
+- [x] 1. RED: `history_test.go` test where PID P is reused with a different `CreateTime` within one interval; assert the old key's last sample becomes `IsActive=false` and only one key is active for P.
+- [x] 2. GREEN: in `AddSample`, when replacing `activeKeys[pid]` with a different key, mark the previous key's last sample inactive.
+- [x] 3. In `scrape()`, mark a PID active only after a successful sample; on `liveProcessEntry` failure evict the cache entry and let `MarkInactive` close the old series. Test with a fake/failing lookup.
+- [x] 4. Remove the `now` fallback for `CreateTime`; return an error and skip the sample. Test no key churn across scrapes.
+- [x] 5. Detect `exec`: cheaply re-read cmdline per scrape (or compare comm/exe); on change refresh the `procEntry` and invalidate the collector label cache entry for that key. Test with an entry whose cmdline changes.
+- [x] 6. Run: `go test -race ./exporter/ . && make lint`.
 
 ### Task 6: Collector lock scope and QueryHistory cost (MEDIUM/LOW)
 

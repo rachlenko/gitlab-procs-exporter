@@ -93,6 +93,10 @@ type ProcessCollector struct {
 // cachedProcessLabels holds precomputed Prometheus label slices and sanitized/scrubbed
 // process metadata for an active process.
 type cachedProcessLabels struct {
+	// rawName/rawCmdline are the inputs the labels were built from; a change
+	// (exec keeps pid+create time) invalidates the entry.
+	rawName          string
+	rawCmdline       string
 	ciVals           []string
 	name             string
 	cmdline          string
@@ -457,6 +461,9 @@ func (pc *ProcessCollector) Collect(ch chan<- prometheus.Metric) {
 		pc.activeKeys[key] = struct{}{}
 
 		cached, ok := pc.cachedProcessLabels[key]
+		if ok && (cached.rawName != p.Name || cached.rawCmdline != p.CmdLine) {
+			ok = false
+		}
 		if !ok {
 			recorder := &labelTruncationRecorder{pc: pc}
 			pidStr := strconv.Itoa(int(p.PID))
@@ -473,6 +480,8 @@ func (pc *ProcessCollector) Collect(ch chan<- prometheus.Metric) {
 			infoLabels := append([]string{pidStr, name, cmdline, environ, truncatedLabel}, ciVals...)
 
 			cached = &cachedProcessLabels{
+				rawName:          p.Name,
+				rawCmdline:       p.CmdLine,
 				ciVals:           ciVals,
 				name:             name,
 				cmdline:          cmdline,

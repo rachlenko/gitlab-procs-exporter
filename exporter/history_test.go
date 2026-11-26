@@ -506,3 +506,28 @@ func BenchmarkAddSampleWithinWindow(b *testing.B) {
 		hs.AddSample(sample)
 	}
 }
+
+func TestAddSamplePIDReuseClosesPreviousSeries(t *testing.T) {
+	hs := NewHistoryStore()
+	now := time.Now()
+	hs.AddSample(ProcessSample{Timestamp: now, PID: 7, CreateTime: 100, IsActive: true})
+	hs.AddSample(ProcessSample{Timestamp: now, PID: 7, CreateTime: 200, IsActive: true})
+
+	oldKey, newKey := formatProcessKey(7, 100), formatProcessKey(7, 200)
+	old := hs.processes[oldKey]
+	if len(old) == 0 || old[len(old)-1].IsActive {
+		t.Errorf("old key last sample must be inactive after PID reuse: %+v", old)
+	}
+	if cur := hs.processes[newKey]; len(cur) != 1 || !cur[0].IsActive {
+		t.Errorf("new key must stay active: %+v", cur)
+	}
+	active := 0
+	for _, s := range hs.GetActiveProcesses() {
+		if s.PID == 7 {
+			active++
+		}
+	}
+	if active != 1 {
+		t.Errorf("expected exactly one active key for PID 7, got %d", active)
+	}
+}

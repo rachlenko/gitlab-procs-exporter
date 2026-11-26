@@ -598,7 +598,10 @@ type procEntry struct {
 // gopsutil's IsRunning compares create times). When the process is first observed
 // or when a PID reuse is detected, static process metadata (name, cmdline, environ,
 // podUID, createTime) is queried once and cached in the procEntry.
-func liveProcessEntry(procCache map[int32]*procEntry, pid int32, inCluster bool, now time.Time) (*procEntry, error) {
+//
+// A CreateTime failure is returned as an error: substituting the wall clock would
+// give the process a different key on every scrape and fragment its history.
+func liveProcessEntry(procCache map[int32]*procEntry, pid int32, inCluster bool, _ time.Time) (*procEntry, error) {
 	if entry, ok := procCache[pid]; ok {
 		if running, err := entry.proc.IsRunning(); err == nil && running {
 			return entry, nil
@@ -615,23 +618,9 @@ func liveProcessEntry(procCache map[int32]*procEntry, pid int32, inCluster bool,
 	}
 	createTime, err := p.CreateTime()
 	if err != nil {
-		createTime = now.UnixNano() / int64(time.Millisecond) // fallback
+		return nil, fmt.Errorf("create time for pid %d: %w", pid, err)
 	}
-	cmdline, err := p.Cmdline()
-	if err != nil {
-		cmdline = ""
-	}
-	var environMap map[string]string
-	if environSlice, err := p.Environ(); err == nil {
-		environMap = make(map[string]string, len(environSlice))
-		for _, env := range environSlice {
-			if k, v, ok := strings.Cut(env, "="); ok {
-				environMap[intern(k)] = intern(v)
-			}
-		}
-	} else {
-		environMap = make(map[string]string)
-	}
+	cmdline, environMap := readCmdlineEnviron(p)
 	podUID := ""
 	if inCluster {
 		podUID = intern(exporter.ProcessPodUID(pid))
@@ -648,23 +637,65 @@ func liveProcessEntry(procCache map[int32]*procEntry, pid int32, inCluster bool,
 	return entry, nil
 }
 
+// readCmdlineEnviron reads the mutable process metadata (cmdline, environ).
+func readCmdlineEnviron(p *process.Process) (string, map[string]string) {
+	cmdline, err := p.Cmdline()
+	if err != nil {
+		cmdline = ""
+	}
+	environSlice, err := p.Environ()
+	if err != nil {
+		return cmdline, make(map[string]string)
+	}
+	environMap := make(map[string]string, len(environSlice))
+	for _, env := range environSlice {
+		if k, v, ok := strings.Cut(env, "="); ok {
+			environMap[intern(k)] = intern(v)
+		}
+	}
+	return cmdline, environMap
+}
+
+// refreshIfExecd detects exec(2): the PID and create time stay the same but the
+// process image changes. A cheap cmdline re-read is compared with the cached
+// one; on change name, cmdline and environ are refreshed. The collector label
+// cache notices the change through the sample's Name/CmdLine.
+func refreshIfExecd(entry *procEntry) {
+	cmdline, err := entry.proc.Cmdline()
+	if err != nil || cmdline == entry.cmdline {
+		return
+	}
+	if name, err := entry.proc.Name(); err == nil {
+		entry.name = intern(name)
+	}
+	entry.cmdline, entry.environ = readCmdlineEnviron(entry.proc)
+}
+
+type entryLookup func(procCache map[int32]*procEntry, pid int32, inCluster bool, now time.Time) (*procEntry, error)
+
 func scrape(store *exporter.HistoryStore, procCache map[int32]*procEntry, inCluster bool) {
 	pids, err := process.Pids()
 	if err != nil {
 		log.Printf("Error getting PIDs: %v", err)
 		return
 	}
+	scrapePids(store, procCache, pids, inCluster, liveProcessEntry)
+}
 
+// scrapePids samples pids. A PID is reported active only after a sample was
+// recorded for it, so an unreadable (e.g. reused) PID has its old series closed
+// by MarkInactive instead of lingering.
+func scrapePids(store *exporter.HistoryStore, procCache map[int32]*procEntry, pids []int32, inCluster bool, lookup entryLookup) {
 	activePids := make(map[int32]bool, len(pids))
 	now := time.Now()
 
 	for _, pid := range pids {
-		activePids[pid] = true
-
-		entry, err := liveProcessEntry(procCache, pid, inCluster, now)
+		entry, err := lookup(procCache, pid, inCluster, now)
 		if err != nil {
+			delete(procCache, pid)
 			continue // Process exited or inaccessible
 		}
+		refreshIfExecd(entry)
 		p := entry.proc
 
 		// CPU Usage percent
@@ -728,6 +759,7 @@ func scrape(store *exporter.HistoryStore, procCache map[int32]*procEntry, inClus
 			CreateTime:          entry.createTime,
 			IsActive:            true,
 		})
+		activePids[pid] = true
 	}
 
 	// Mark inactive and purge from persistent cache

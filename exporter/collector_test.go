@@ -1536,3 +1536,35 @@ func BenchmarkProcessCollectorCollect(b *testing.B) {
 		}
 	}
 }
+
+func TestCollectorRefreshesLabelsWhenCmdlineChangesForSameKey(t *testing.T) {
+	store := NewHistoryStore()
+	pc := NewProcessCollector(store)
+	now := time.Now()
+	collectInfo := func() string {
+		reg := prometheus.NewPedanticRegistry()
+		reg.MustRegister(pc)
+		mfs, err := reg.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		for _, mf := range mfs {
+			for _, m := range mf.GetMetric() {
+				for _, l := range m.GetLabel() {
+					out.WriteString(l.GetValue() + " ")
+				}
+			}
+		}
+		return out.String()
+	}
+	store.AddSample(ProcessSample{Timestamp: now, PID: 9, Name: "sh", CmdLine: "sh -c old", CreateTime: 5, IsActive: true})
+	if got := collectInfo(); !strings.Contains(got, "sh -c old") {
+		t.Fatalf("expected old cmdline, got %q", got)
+	}
+	store.AddSample(ProcessSample{Timestamp: now, PID: 9, Name: "python", CmdLine: "python new.py", CreateTime: 5, IsActive: true})
+	got := collectInfo()
+	if strings.Contains(got, "sh -c old") || !strings.Contains(got, "python new.py") {
+		t.Errorf("labels not refreshed after exec: %q", got)
+	}
+}
