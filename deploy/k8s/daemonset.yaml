@@ -29,6 +29,9 @@ spec:
         kubernetes.io/os: linux
       tolerations:
         - operator: Exists
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: exporter
           # Multi-arch image published to ghcr.io on each release (amd64 + arm64).
@@ -39,11 +42,38 @@ spec:
             - "--config=/etc/gitlab-procs-exporter/config.yaml"
           securityContext:
             # root is required to read every process's /proc/<pid>/environ and
-            # I/O counters.
+            # I/O counters. Reading another uid's environ/io needs a ptrace
+            # access check (CAP_SYS_PTRACE) and bypassing the 0400 file mode
+            # (CAP_DAC_READ_SEARCH); with hostPID the processes are in the
+            # same PID namespace, so no other capability is needed. Everything
+            # else is dropped. The config is a read-only ConfigMap mount and
+            # the exporter writes nothing, so the root filesystem is read-only.
             runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              add: ["SYS_PTRACE", "DAC_READ_SEARCH"]
+            seccompProfile:
+              type: RuntimeDefault
           ports:
             - name: metrics
               containerPort: 8000
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 15
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            initialDelaySeconds: 15
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
           env:
             # Which kubelet to query for pod resource requests: this node's IP.
             - name: HOST_IP

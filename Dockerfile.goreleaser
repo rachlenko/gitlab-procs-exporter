@@ -1,6 +1,14 @@
 # Built by GoReleaser: the prebuilt static binary is copied into the build
 # context, so this stays RUN-free (cross-arch images need no emulation).
-FROM alpine:3.20
+#
+# Base image pinned by digest (multi-arch index). Tag: alpine:3.20
+# To refresh: look up the current digest of alpine:3.20 and replace it below.
+FROM alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
 COPY gitlab-procs-exporter /usr/bin/gitlab-procs-exporter
 EXPOSE 8000
+# The image intentionally runs as root (no USER directive): the exporter must
+# read every process's /proc/<pid>/environ and /proc/<pid>/io, which the kernel
+# only allows for root (or CAP_SYS_PTRACE + CAP_DAC_READ_SEARCH). In Kubernetes
+# the DaemonSet drops all other capabilities. No HEALTHCHECK: the Kubernetes
+# probes in deploy/k8s/daemonset.yaml cover liveness/readiness.
 ENTRYPOINT ["/usr/bin/gitlab-procs-exporter"]

@@ -18,6 +18,7 @@ and [Label size contract](../../README.md#label-size-contract).
 | `daemonset.yaml` | The DaemonSet itself. |
 | `service.yaml` | ClusterIP Service fronting the pods on the `metrics` port. |
 | `servicemonitor.yaml` | Prometheus Operator ServiceMonitor scraping that Service. |
+| `networkpolicy.yaml` | Ingress to the `metrics` port only from the `monitoring` namespace (change the `kubernetes.io/metadata.name` value if Prometheus runs elsewhere). |
 | `kustomization.yaml` | Ties them together for `kubectl apply -k`. |
 
 ## Apply
@@ -37,12 +38,32 @@ kubectl -n monitoring exec ds/gitlab-procs-exporter -- \
   host process table — there is **no bind-mount of `/proc`**.
 - **`securityContext.runAsUser: 0`** — root is required to read every process's
   `/proc/<pid>/environ` and I/O counters.
+- **Hardened container context** — `allowPrivilegeEscalation: false`,
+  `readOnlyRootFilesystem: true`, `seccompProfile: RuntimeDefault`, and
+  `capabilities` drop `ALL` then add back only `SYS_PTRACE` (ptrace access
+  check the kernel applies to another uid's `environ`/`io`) and
+  `DAC_READ_SEARCH` (bypass the `0400` file mode). With `hostPID` the targets
+  share the PID namespace, so nothing else is needed. If `environ` or I/O
+  metrics go empty on your kernel/LSM, test by temporarily removing the
+  `capabilities` block before widening anything else.
+- **Probes** — readiness and liveness `httpGet /metrics` on the `metrics` port.
+- **`networkpolicy.yaml`** — only the `monitoring` namespace may reach port 8000.
 - **`nodeSelector: kubernetes.io/os: linux`** + **`tolerations: [{operator: Exists}]`**
   — run one pod on every Linux node, including tainted / control-plane nodes.
 - **`env.HOST_IP` (Downward API `status.hostIP`)** — the node IP used to reach
   *this* node's kubelet at `https://$HOST_IP:10250/pods`.
 - **`rbac.yaml` (`get nodes/proxy`)** — lets the kubelet authorize the SA token
   for that request; without it the kube metrics stay empty.
+
+## Validate the manifests
+
+```bash
+kubectl kustomize deploy/k8s/ > /dev/null          # renders offline, no cluster needed
+kubectl apply --dry-run=client -f deploy/k8s/      # needs a reachable cluster for API discovery
+python3 -c "import yaml,glob;[list(yaml.safe_load_all(open(f))) for f in glob.glob('deploy/k8s/*.yaml')]"
+```
+
+The `ServiceMonitor` needs the Prometheus Operator CRD to apply to a real cluster.
 
 ## Customize the config (redaction filters, label limits)
 

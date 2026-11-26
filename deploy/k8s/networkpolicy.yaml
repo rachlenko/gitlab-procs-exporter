@@ -1,0 +1,31 @@
+# Allows ingress to the exporter's metrics port ONLY from pods in the
+# monitoring namespace (where Prometheus runs). All other ingress is denied.
+#
+# The namespace match uses the standard kubernetes.io/metadata.name label. If
+# your Prometheus runs in another namespace, change the value below (and keep
+# the ServiceMonitor namespaceSelector in sync).
+#
+# The exporter pods use hostPID but NOT hostNetwork, so this policy applies to
+# them. Egress is not restricted: the exporter must reach the node's kubelet
+# (https://$HOST_IP:10250), which is a host-network address.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gitlab-procs-exporter
+  namespace: monitoring
+  labels:
+    app: gitlab-procs-exporter
+spec:
+  podSelector:
+    matchLabels:
+      app: gitlab-procs-exporter
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 8000

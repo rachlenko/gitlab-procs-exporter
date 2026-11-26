@@ -175,10 +175,10 @@ System32; interval default mismatch (10s binary vs 1m deploy).
 **Files:**
 - Modify: `Dockerfile.goreleaser`, `deploy/k8s/daemonset.yaml`, `deploy/k8s/` (add `networkpolicy.yaml`), `README.md`
 
-- [ ] 1. DaemonSet securityContext: `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, `capabilities.drop: [ALL]` plus `add: [SYS_PTRACE, DAC_READ_SEARCH]` ONLY if `/proc/*/environ` access still works (validate by reasoning + documenting; keep `runAsUser: 0` and `hostPID`), `seccompProfile: RuntimeDefault`.
-- [ ] 2. Add a NetworkPolicy allowing ingress to the metrics port only from the monitoring namespace (label configurable, documented).
-- [ ] 3. Dockerfile: pin the base image by digest (record tag in a comment), document why root is required, no HEALTHCHECK needed in k8s (probes) - add probes to the DaemonSet if missing.
-- [ ] 4. Validate manifests parse: `kubectl apply --dry-run=client -f deploy/k8s/` if available, else a YAML lint. Document in README.
+- [x] 1. DaemonSet securityContext: `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, `capabilities.drop: [ALL]` plus `add: [SYS_PTRACE, DAC_READ_SEARCH]` ONLY if `/proc/*/environ` access still works (validate by reasoning + documenting; keep `runAsUser: 0` and `hostPID`), `seccompProfile: RuntimeDefault`.
+- [x] 2. Add a NetworkPolicy allowing ingress to the metrics port only from the monitoring namespace (label configurable, documented).
+- [x] 3. Dockerfile: pin the base image by digest (record tag in a comment), document why root is required, no HEALTHCHECK needed in k8s (probes) - add probes to the DaemonSet if missing.
+- [x] 4. Validate manifests parse: `kubectl apply --dry-run=client -f deploy/k8s/` if available, else a YAML lint. Document in README. (kubectl cluster unreachable here: verified with kubectl kustomize + PyYAML parse)
 
 ### Task 11: Close the coverage gaps in jobreport and main (MEDIUM)
 
