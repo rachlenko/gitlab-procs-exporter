@@ -77,6 +77,9 @@ var (
 	reArtifact = regexp.MustCompile(`^(https://\S+?/([^/]+\.(?:zip|db)))/`)
 )
 
+// maxLogBody caps a downloaded job log (64 MiB).
+const maxLogBody = 64 << 20
+
 // fetchLog downloads a job.log URL (or, if it points at a local file, reads it).
 // Presigned job-log URLs expire within minutes, so reading a saved copy from disk
 // — either a bare path or a file:// URL — keeps the same report reproducible.
@@ -94,9 +97,12 @@ func fetchLog(jobURL string) ([]byte, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxLogBody+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(body) > maxLogBody {
+		return nil, fmt.Errorf("job log exceeds %d bytes", maxLogBody)
 	}
 	if resp.StatusCode == http.StatusForbidden {
 		return nil, fmt.Errorf("HTTP 403 (presigned URL likely expired — regenerate the job-log link)")

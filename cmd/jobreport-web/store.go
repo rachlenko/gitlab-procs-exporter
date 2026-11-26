@@ -9,6 +9,9 @@ import (
 	"strings"
 )
 
+// maxStoredURLs caps the number of stored Prometheus URLs.
+const maxStoredURLs = 50
+
 // PrometheusStore persists the list of known Prometheus base URLs as a JSON array
 // on disk. It is intentionally simple: the file is small and read/written whole.
 type PrometheusStore struct{}
@@ -50,6 +53,9 @@ func (s PrometheusStore) Add(path, rawURL string) ([]string, error) {
 		if u == normalized {
 			return urls, nil // already present, nothing to write
 		}
+	}
+	if len(urls) >= maxStoredURLs {
+		return nil, fmt.Errorf("store is full (%d URLs); remove one first", maxStoredURLs)
 	}
 	urls = append(urls, normalized)
 
@@ -109,6 +115,9 @@ func normalizeURL(rawURL string) (string, error) {
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return "", fmt.Errorf("invalid URL %q: scheme must be http or https", rawURL)
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("invalid URL: credentials in the URL are not allowed")
 	}
 	if u.Host == "" {
 		return "", fmt.Errorf("invalid URL %q: missing host", rawURL)

@@ -175,3 +175,28 @@ func TestResolveNodeByJobID(t *testing.T) {
 		t.Errorf("nodes = %v", nodes)
 	}
 }
+
+func TestPromClientBoundsBodyAndSnippet(t *testing.T) {
+	old := retryBackoff
+	retryBackoff = 0
+	defer func() { retryBackoff = old }()
+
+	big := strings.Repeat("x", maxPromBody+10)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(big))
+	}))
+	defer srv.Close()
+	if _, err := newPromClient(srv.URL).queryInstant("up", 0); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("want oversize error, got %v", err)
+	}
+
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(strings.Repeat("secret-body ", 100)))
+	}))
+	defer errSrv.Close()
+	_, err := newPromClient(errSrv.URL).queryInstant("up", 0)
+	if err == nil || len(err.Error()) > 300 {
+		t.Fatalf("want truncated upstream error, got %v", err)
+	}
+}

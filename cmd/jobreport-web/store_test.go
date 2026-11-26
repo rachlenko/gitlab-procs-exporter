@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -158,5 +159,27 @@ func TestPrometheusStore_AddSchemelessDefaultsHTTPS(t *testing.T) {
 		if !found {
 			t.Errorf("Add(%q): stored list %v does not contain %q", in, got, want)
 		}
+	}
+}
+
+func TestNormalizeURL_RejectsUserinfo(t *testing.T) {
+	if _, err := normalizeURL("https://user:pw@prom.example/"); err == nil {
+		t.Fatal("want error for URL with credentials")
+	}
+}
+
+func TestStoreAdd_Cap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "urls.json")
+	var s PrometheusStore
+	for i := 0; i < maxStoredURLs; i++ {
+		if _, err := s.Add(path, fmt.Sprintf("https://p%d.example/", i)); err != nil {
+			t.Fatalf("add %d: %v", i, err)
+		}
+	}
+	if _, err := s.Add(path, "https://overflow.example/"); err == nil {
+		t.Fatal("want error when store is full")
+	}
+	if _, err := s.Add(path, "https://p0.example/"); err != nil {
+		t.Errorf("re-adding existing URL should succeed, got %v", err)
 	}
 }

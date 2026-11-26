@@ -2,7 +2,10 @@ package main
 
 import (
 	"log"
+	"net"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,7 +20,18 @@ type Server struct {
 	store     PrometheusStore // persistence for the Prometheus URL list
 	storeMu   sync.Mutex      // serializes store mutations (read-modify-write in Add)
 	debug     bool            // when true, emit verbose [debug] logging
+
+	listenHost string                                                 // host part of the configured listen address (extra allowed Host name)
+	sem        chan struct{}                                          // limits concurrent report child processes
+	run        func(self, prom, jobID, window string) (string, error) // report runner (runReport unless stubbed in tests)
 }
+
+const (
+	// maxConcurrentReports bounds simultaneous report child processes.
+	maxConcurrentReports = 2
+	// maxFormBytes caps the request body parsed by any form handler.
+	maxFormBytes = 64 << 10
+)
 
 // dbg logs a verbose [debug] line only when debug mode is enabled.
 func (s *Server) dbg(format string, args ...any) {
@@ -30,7 +44,63 @@ func (s *Server) dbg(format string, args ...any) {
 // NewServer builds a Server. selfPath should be os.Args[0]; it is the binary that
 // gets re-exec'd with a leading "report" argument to run jobreport.
 func NewServer(storePath, selfPath string) *Server {
-	return &Server{storePath: storePath, selfPath: selfPath, store: PrometheusStore{}}
+	return &Server{
+		storePath: storePath, selfPath: selfPath, store: PrometheusStore{},
+		sem: make(chan struct{}, maxConcurrentReports), run: runReport,
+	}
+}
+
+// parseForm parses the request form with a bounded body.
+func parseForm(w http.ResponseWriter, r *http.Request) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+	return r.ParseForm()
+}
+
+// hostAllowed reports whether the request Host is acceptable. Names are
+// restricted to localhost, IP literals and the configured listen host, which
+// defeats DNS rebinding (an attacker-controlled domain cannot appear here).
+func (s *Server) hostAllowed(hostport string) bool {
+	h := hostport
+	if hh, _, err := net.SplitHostPort(hostport); err == nil {
+		h = hh
+	}
+	h = strings.Trim(strings.ToLower(h), "[]")
+	if h == "localhost" || net.ParseIP(h) != nil {
+		return true
+	}
+	return s.listenHost != "" && h == strings.ToLower(s.listenHost)
+}
+
+// crossSite reports whether a state-changing request originates from another
+// site, per Sec-Fetch-Site and Origin.
+func crossSite(r *http.Request) bool {
+	if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" && sfs != "none" {
+		return true
+	}
+	if o := r.Header.Get("Origin"); o != "" {
+		u, err := url.Parse(o)
+		if err != nil || !strings.EqualFold(u.Host, r.Host) {
+			return true
+		}
+	}
+	return false
+}
+
+// guard rejects requests with a disallowed Host (DNS rebinding) and cross-site
+// state-changing requests (CSRF).
+func (s *Server) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.hostAllowed(r.Host) {
+			http.Error(w, "forbidden host", http.StatusForbidden)
+			return
+		}
+		safe := slices.Contains([]string{http.MethodGet, http.MethodHead, http.MethodOptions}, r.Method)
+		if !safe && crossSite(r) {
+			http.Error(w, "cross-site request rejected", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // routes wires the HTTP handlers and returns the mux.
@@ -47,7 +117,7 @@ func (s *Server) routes() *http.ServeMux {
 // Handler returns the routes wrapped in request logging, for the live server.
 // Tests use routes() directly to keep their output quiet.
 func (s *Server) Handler() http.Handler {
-	return s.logRequests(s.routes())
+	return s.logRequests(s.guard(s.routes()))
 }
 
 // statusRecorder captures the response status code and byte count for logging.
@@ -117,7 +187,7 @@ func (s *Server) handlePrometheus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if err := r.ParseForm(); err != nil {
+	if err := parseForm(w, r); err != nil {
 		secureHTML(w)
 		_ = renderError(w, "could not read form")
 		return
@@ -145,7 +215,7 @@ func (s *Server) handlePrometheusDelete(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if err := r.ParseForm(); err != nil {
+	if err := parseForm(w, r); err != nil {
 		secureHTML(w)
 		_ = renderError(w, "could not read form")
 		return
@@ -173,7 +243,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if err := r.ParseForm(); err != nil {
+	if err := parseForm(w, r); err != nil {
 		secureHTML(w)
 		_ = renderError(w, "could not read form")
 		return
@@ -198,9 +268,26 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	urls, lerr := s.store.Load(s.storePath)
+	if lerr != nil || !slices.Contains(urls, prom) {
+		if n, nerr := normalizeURL(prom); nerr != nil || !slices.Contains(urls, n) {
+			secureHTML(w)
+			_ = renderError(w, "Prometheus URL is not in the stored list; add it first.")
+			return
+		}
+	}
+
+	select {
+	case s.sem <- struct{}{}:
+		defer func() { <-s.sem }()
+	default:
+		http.Error(w, "too many concurrent reports", http.StatusTooManyRequests)
+		return
+	}
+
 	//nolint:gosec // G706: values logged with %q, which escapes any control characters
 	log.Printf("report request: prom=%q job_id=%q window=%q", prom, r.FormValue("job_id"), window)
-	output, runErr := runReport(s.selfPath, prom, r.FormValue("job_id"), window)
+	output, runErr := s.run(s.selfPath, prom, r.FormValue("job_id"), window)
 	s.dbg("report result: %d bytes output, exec err=%v", len(output), runErr)
 	if runErr != nil && output == "" {
 		// Validation failed before exec (e.g. missing prom URL, bad job id): no

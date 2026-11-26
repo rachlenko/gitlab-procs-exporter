@@ -1,7 +1,10 @@
 package jobreport
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -114,5 +117,20 @@ func TestFetchLogLocalFile(t *testing.T) {
 	}
 	if _, err := fetchLog("testdata/does-not-exist.log"); err == nil {
 		t.Error("fetchLog on missing file: expected error, got nil")
+	}
+}
+
+func TestFetchLogRejectsOversizedBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		chunk := make([]byte, 1<<20)
+		for i := 0; i <= maxLogBody>>20; i++ {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	if _, err := fetchLog(srv.URL); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("want oversize error, got %v", err)
 	}
 }

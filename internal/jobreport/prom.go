@@ -90,6 +90,19 @@ func (c *promClient) get(path string, q url.Values) (*promResp, error) {
 	return nil, lastErr
 }
 
+// maxPromBody caps a Prometheus API response body (16 MiB).
+const maxPromBody = 16 << 20
+
+// snippet returns a short, single-line excerpt of an upstream error body.
+func snippet(b []byte) string {
+	const maxSnippet = 200
+	t := strings.Join(strings.Fields(strings.ToValidUTF8(string(b), "?")), " ")
+	if len(t) > maxSnippet {
+		t = t[:maxSnippet] + "..."
+	}
+	return t
+}
+
 // getOnce performs a single GET. The bool reports whether a failure is transient
 // (a transport error or a 5xx gateway status) and therefore worth retrying.
 func (c *promClient) getOnce(u string) (*promResp, bool, error) {
@@ -102,12 +115,15 @@ func (c *promClient) getOnce(u string) (*promResp, bool, error) {
 		return nil, true, err // transport-level failure: retry
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPromBody+1))
 	if err != nil {
 		return nil, true, err
 	}
+	if len(body) > maxPromBody {
+		return nil, false, fmt.Errorf("prometheus response exceeds %d bytes", maxPromBody)
+	}
 	if resp.StatusCode != 200 {
-		return nil, retryableStatus(resp.StatusCode), fmt.Errorf("prometheus HTTP %d: %s", resp.StatusCode, string(body))
+		return nil, retryableStatus(resp.StatusCode), fmt.Errorf("prometheus HTTP %d: %s", resp.StatusCode, snippet(body))
 	}
 	var pr promResp
 	if err := json.Unmarshal(body, &pr); err != nil {

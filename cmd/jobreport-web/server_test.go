@@ -21,6 +21,16 @@ func newTestServer(t *testing.T) (*Server, string) {
 	return NewServer(storePath, writeFakeSelf(t)), storePath
 }
 
+// seedStore adds URLs to the test server's store.
+func seedStore(t *testing.T, srv *Server, urls ...string) {
+	t.Helper()
+	for _, u := range urls {
+		if _, err := srv.store.Add(srv.storePath, u); err != nil {
+			t.Fatalf("seed %q: %v", u, err)
+		}
+	}
+}
+
 func TestHandleIndex_OK(t *testing.T) {
 	srv, _ := newTestServer(t)
 	rec := httptest.NewRecorder()
@@ -100,6 +110,7 @@ func TestHandlePrometheus_InvalidURL_ErrorFragment(t *testing.T) {
 
 func TestHandleReport_ReturnsPreWithOutput(t *testing.T) {
 	srv, _ := newTestServer(t)
+	seedStore(t, srv, "https://prom.test/")
 	form := url.Values{"prom": {"https://prom.test/"}, "job_id": {"123"}}
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/report", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -176,6 +187,7 @@ func TestHandlePrometheusDelete_RemovesAndReturnsFragment(t *testing.T) {
 
 func TestHandleReport_UsesSelectedURL(t *testing.T) {
 	srv, _ := newTestServer(t)
+	seedStore(t, srv, "https://selected.example/")
 	// The selected radio supplies prom; the report must run against it.
 	form := url.Values{"prom": {"https://selected.example/"}}
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/report", strings.NewReader(form.Encode()))
@@ -254,5 +266,109 @@ func TestHandleReport_WindowError_ErrorFragmentNot500(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), `class="error"`) {
 		t.Errorf("POST /report bad window: want an error fragment, got %q", rec.Body.String())
+	}
+}
+
+func TestGuard_HostAndCSRF(t *testing.T) {
+	srv, _ := newTestServer(t)
+	srv.listenHost = "ops.internal"
+	h := srv.Handler()
+	tests := []struct {
+		name   string
+		method string
+		host   string
+		hdr    map[string]string
+		want   int
+	}{
+		{"get localhost", http.MethodGet, "localhost:8088", nil, 200},
+		{"get ip", http.MethodGet, "127.0.0.1:8088", nil, 200},
+		{"get ipv6", http.MethodGet, "[::1]:8088", nil, 200},
+		{"get configured host", http.MethodGet, "ops.internal:8088", nil, 200},
+		{"rebinding host", http.MethodGet, "evil.example", nil, 403},
+		{"post same-origin", http.MethodPost, "localhost:8088", map[string]string{"Sec-Fetch-Site": "same-origin"}, 200},
+		{"post none", http.MethodPost, "localhost:8088", map[string]string{"Sec-Fetch-Site": "none"}, 200},
+		{"post cross-site", http.MethodPost, "localhost:8088", map[string]string{"Sec-Fetch-Site": "cross-site"}, 403},
+		{"post same-site", http.MethodPost, "localhost:8088", map[string]string{"Sec-Fetch-Site": "same-site"}, 403},
+		{"post origin match", http.MethodPost, "localhost:8088", map[string]string{"Origin": "http://localhost:8088"}, 200},
+		{"post origin mismatch", http.MethodPost, "localhost:8088", map[string]string{"Origin": "http://evil.example"}, 403},
+		{"post no headers", http.MethodPost, "localhost:8088", nil, 200},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(context.Background(), tc.method, "/prometheus", strings.NewReader("url=https%3A%2F%2Fp.example%2F"))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Host = tc.host
+			for k, v := range tc.hdr {
+				req.Header.Set(k, v)
+			}
+			if tc.method == http.MethodGet {
+				req.URL.Path = "/"
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Errorf("status = %d, want %d", rec.Code, tc.want)
+			}
+		})
+	}
+}
+
+func TestHandleReport_RejectsUnstoredProm(t *testing.T) {
+	srv, _ := newTestServer(t)
+	form := url.Values{"prom": {"http://169.254.169.254/"}, "job_id": {"1"}}
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/report", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	srv.routes().ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), `class="error"`) || strings.Contains(rec.Body.String(), "<pre>") {
+		t.Errorf("want error fragment, got %q", rec.Body.String())
+	}
+}
+
+func TestHandleReport_SemaphoreReturns429(t *testing.T) {
+	srv, _ := newTestServer(t)
+	seedStore(t, srv, "https://prom.test/")
+	started := make(chan struct{}, maxConcurrentReports)
+	release := make(chan struct{})
+	srv.run = func(_, _, _, _ string) (string, error) {
+		started <- struct{}{}
+		<-release
+		return "ok", nil
+	}
+	post := func() int {
+		form := url.Values{"prom": {"https://prom.test/"}}
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/report", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.routes().ServeHTTP(rec, req)
+		return rec.Code
+	}
+	done := make(chan int, maxConcurrentReports)
+	for i := 0; i < maxConcurrentReports; i++ {
+		go func() { done <- post() }()
+	}
+	for i := 0; i < maxConcurrentReports; i++ {
+		<-started
+	}
+	if got := post(); got != http.StatusTooManyRequests {
+		t.Errorf("saturated status = %d, want 429", got)
+	}
+	close(release)
+	for i := 0; i < maxConcurrentReports; i++ {
+		if c := <-done; c != 200 {
+			t.Errorf("held request status = %d, want 200", c)
+		}
+	}
+}
+
+func TestHandlePrometheus_OversizedBody(t *testing.T) {
+	srv, _ := newTestServer(t)
+	body := "url=" + strings.Repeat("a", maxFormBytes+10)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/prometheus", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	srv.routes().ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), "could not read form") {
+		t.Errorf("want form error, got %q", rec.Body.String())
 	}
 }

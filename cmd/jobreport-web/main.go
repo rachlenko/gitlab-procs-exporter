@@ -12,11 +12,16 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/rachlenko/gitlab-procs-exporter/internal/jobreport"
 )
+
+// defaultAddr binds loopback only: the tool is unauthenticated (see README).
+const defaultAddr = "127.0.0.1:8088"
 
 func main() {
 	// Self-exec dispatch: when the first argument is "report", act AS jobreport.
@@ -36,7 +41,7 @@ func main() {
 // HTTP server. It returns an error only on a fatal startup/serve failure.
 func serve(argv []string) error {
 	fs := flag.NewFlagSet("jobreport-web", flag.ContinueOnError)
-	addr := fs.String("addr", envOr("JOBREPORT_WEB_ADDR", ":8088"),
+	addr := fs.String("addr", envOr("JOBREPORT_WEB_ADDR", defaultAddr),
 		"HTTP listen address (env JOBREPORT_WEB_ADDR)")
 	store := fs.String("store", envOr("JOBREPORT_WEB_STORE", "./jobreport-web-urls.json"),
 		"path to the Prometheus URL store JSON file (env JOBREPORT_WEB_STORE)")
@@ -48,12 +53,23 @@ func serve(argv []string) error {
 
 	srv := NewServer(*store, selfPath())
 	srv.debug = *debug
+	if h, _, err := net.SplitHostPort(*addr); err == nil {
+		srv.listenHost = h
+	}
 	//nolint:gosec // G706: addr/store are operator-supplied flags, not request data
 	log.Printf("jobreport-web listening on %s (store %s, debug=%t)", *addr, *store, *debug)
 	if *debug {
 		log.Printf("[debug] verbose logging enabled")
 	}
-	return http.ListenAndServe(*addr, srv.Handler()) //nolint:gosec // G114: internal tool, no timeouts needed; see README SSRF caveat
+	hs := &http.Server{
+		Addr:              *addr,
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      reportTimeout + 30*time.Second, // reports may run up to reportTimeout
+		IdleTimeout:       120 * time.Second,
+	}
+	return hs.ListenAndServe()
 }
 
 // selfPath returns the absolute path to this executable, used to re-exec the

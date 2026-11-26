@@ -25,7 +25,7 @@ Everything ships in **one** binary:
 go build -o jobreport-web ./cmd/jobreport-web
 
 # Run the server
-./jobreport-web -addr :8088
+./jobreport-web -addr 127.0.0.1:8088
 
 # The exact same binary, invoked as `report`, IS jobreport:
 ./jobreport-web report -h
@@ -44,7 +44,7 @@ go install github.com/rachlenko/gitlab-procs-exporter/cmd/jobreport-web@main
 go install github.com/rachlenko/gitlab-procs-exporter/cmd/jobreport-web@latest
 
 # Then run it (ensure $GOBIN / $(go env GOPATH)/bin is on your PATH):
-jobreport-web -addr :8088
+jobreport-web -addr 127.0.0.1:8088
 ```
 
 Note: `@latest` resolves to the newest **semver tag**. The latest tag (`v0.0.10`)
@@ -56,7 +56,7 @@ a newer tag is cut. From a checkout, `go install ./cmd/jobreport-web` always wor
 
 | Flag     | Env var               | Default                       | Meaning                                            |
 |----------|-----------------------|-------------------------------|----------------------------------------------------|
-| `-addr`  | `JOBREPORT_WEB_ADDR`  | `:8088`                       | HTTP listen address.                               |
+| `-addr`  | `JOBREPORT_WEB_ADDR`  | `127.0.0.1:8088`              | HTTP listen address (loopback by default).         |
 | `-store` | `JOBREPORT_WEB_STORE` | `./jobreport-web-urls.json`   | Path to the Prometheus URL store (JSON) file.      |
 
 The Prometheus URLs you add through the **Add URL** button are persisted to the
@@ -84,7 +84,23 @@ than a blank 500.
 > server-side request forgery (SSRF) primitive by design. There is no
 > authentication, and the report runs an exec of this binary on the host.
 
-Run it on a trusted, access-controlled network (e.g. behind a VPN, an
-authenticating reverse proxy, or bound to localhost) and only let operators you
-trust reach it. The HTTP server intentionally omits read/write timeouts (`G114`)
-because it is meant for this internal, single-operator use.
+Built-in controls (they reduce, not remove, the risk):
+
+* Binds to `127.0.0.1:8088` by default; set `-addr` / `JOBREPORT_WEB_ADDR`
+  explicitly to listen elsewhere.
+* `/report` only accepts a Prometheus URL that is already in the stored list,
+  so a request cannot point the backend at an arbitrary host. Adding a URL is
+  the trust decision; URLs with embedded credentials (`user:pw@`) are rejected,
+  and the store holds at most 50 URLs.
+* State-changing requests (POST) are rejected with 403 when `Sec-Fetch-Site` is
+  not `same-origin`/`none` or when `Origin` does not match `Host` (CSRF).
+* The `Host` header must be `localhost`, an IP literal, or the configured
+  listen host (DNS-rebinding defence).
+* At most 2 report child processes run at once; further requests get HTTP 429.
+  Form bodies are capped at 64 KiB.
+* The server has read/write/idle timeouts. Upstream responses are bounded
+  (16 MiB Prometheus, 64 MiB job logs) and upstream error bodies are truncated.
+
+There is still no authentication. Run it on a trusted, access-controlled
+network (VPN, authenticating reverse proxy, or localhost) and only let
+operators you trust reach it.

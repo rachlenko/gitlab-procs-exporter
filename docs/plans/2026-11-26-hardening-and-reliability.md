@@ -146,12 +146,12 @@ and logged; unbounded store growth and request body size.
 - Modify: `internal/jobreport/prom.go`, `logparse.go` and tests
 - Modify: `cmd/jobreport-web/README.md`
 
-- [ ] 1. Default `--addr` to `127.0.0.1:8088` (D3); keep `JOBREPORT_WEB_ADDR` override. Replace `http.ListenAndServe` with an `http.Server` having Read/ReadHeader/Write/Idle timeouts; remove the G114 nolint.
-- [ ] 2. CSRF/Origin: on POST/DELETE reject when `Sec-Fetch-Site` is present and not `same-origin`/`none`, or when `Origin` host mismatches `Host`. Add a Host allowlist check against DNS rebinding (loopback names + configured addr). Table tests.
-- [ ] 3. `runReport` must require `prom` to be one of the stored URLs (documented), reject URLs with userinfo in `normalizeURL`, cap store size, wrap form parsing in `http.MaxBytesReader`.
-- [ ] 4. Add a semaphore limiting concurrent report child processes (e.g. 2) returning 429 when saturated; test with a stub runner.
-- [ ] 5. In `internal/jobreport`: wrap `io.ReadAll` bodies with `io.LimitReader` (64 MiB logs, 16 MiB Prometheus); do not echo upstream error bodies beyond a short truncated snippet. Tests with an oversized `httptest` response.
-- [ ] 6. Update the README SSRF caveat to describe the new controls. Run: `go test -race ./cmd/... ./internal/... && make lint && GOOS=windows go build ./...`.
+- [x] 1. Default `--addr` to `127.0.0.1:8088` (D3); keep `JOBREPORT_WEB_ADDR` override. Replace `http.ListenAndServe` with an `http.Server` having Read/ReadHeader/Write/Idle timeouts; remove the G114 nolint.
+- [x] 2. CSRF/Origin: on POST/DELETE reject when `Sec-Fetch-Site` is present and not `same-origin`/`none`, or when `Origin` host mismatches `Host`. Add a Host allowlist check against DNS rebinding (loopback names + configured addr). Table tests.
+- [x] 3. `runReport` must require `prom` to be one of the stored URLs (documented), reject URLs with userinfo in `normalizeURL`, cap store size, wrap form parsing in `http.MaxBytesReader`.
+- [x] 4. Add a semaphore limiting concurrent report child processes (e.g. 2) returning 429 when saturated; test with a stub runner.
+- [x] 5. In `internal/jobreport`: wrap `io.ReadAll` bodies with `io.LimitReader` (64 MiB logs, 16 MiB Prometheus); do not echo upstream error bodies beyond a short truncated snippet. Tests with an oversized `httptest` response.
+- [x] 6. Update the README SSRF caveat to describe the new controls. Run: `go test -race ./cmd/... ./internal/... && make lint && GOOS=windows go build ./...`.
 
 ### Task 9: Deploy package hardening and tests (MEDIUM/HIGH test gap)
 
