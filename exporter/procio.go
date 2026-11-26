@@ -2,7 +2,26 @@ package exporter
 
 import (
 	"errors"
+	"os"
+	"sync/atomic"
 )
+
+// selfIOErrors counts SelfIO failures that are not the benign "process or
+// thread exited" race (ENOENT / ErrNoLiveTask): chiefly EACCES when the
+// exporter is not root. Such a PID silently reports zero self-IO, so the count
+// is the only signal. It is deliberately NOT exported to /metrics.
+var selfIOErrors atomic.Uint64
+
+// SelfIOErrors returns how many unexpected SelfIO read errors occurred.
+func SelfIOErrors() uint64 { return selfIOErrors.Load() }
+
+// countSelfIOErr records err when it is unexpected and returns it unchanged.
+func countSelfIOErr(err error) error {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		selfIOErrors.Add(1)
+	}
+	return err
+}
 
 // ErrNoLiveTask means pid had no readable per-thread I/O file: every thread
 // exited while the directory was being walked, i.e. the process is gone.

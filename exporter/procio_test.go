@@ -180,3 +180,55 @@ func BenchmarkParseProcIO(b *testing.B) {
 		}
 	}
 }
+
+func TestSelfIOCountsUnexpectedErrorsOnly(t *testing.T) {
+	// Arrange: pid 5's "io" is a directory, so reading it fails with EISDIR
+	// (not ErrNotExist) even when running as root.
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "5", "task", "5", "io"), 0o750); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	before := SelfIOErrors()
+
+	// Act
+	_, err := SelfIO(root, 5)
+
+	// Assert
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want a non-ENOENT error", err)
+	}
+	if got := SelfIOErrors() - before; got != 1 {
+		t.Errorf("unexpected-error count delta = %d, want 1", got)
+	}
+
+	// A vanished process is the benign race and must not be counted.
+	before = SelfIOErrors()
+	_, _ = SelfIO(root, 99999)
+	if got := SelfIOErrors() - before; got != 0 {
+		t.Errorf("ENOENT counted: delta = %d, want 0", got)
+	}
+}
+
+func BenchmarkSelfIO(b *testing.B) {
+	root := b.TempDir()
+	threads := map[string]string{}
+	for i := 100; i < 116; i++ {
+		threads[strconv.Itoa(i)] = procIOFile(IOStats{ReadBytes: 1, WriteBytes: 2, ReadSyscalls: 3, WriteSyscalls: 4})
+	}
+	for tid, body := range threads {
+		dir := filepath.Join(root, "100", "task", tid)
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "io"), []byte(body), 0o600); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		if _, err := SelfIO(root, 100); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

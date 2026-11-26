@@ -32,12 +32,12 @@ func SelfIO(procRoot string, pid int32) (IOStats, error) {
 	taskDir := filepath.Join(procRoot, strconv.Itoa(int(pid)), "task")
 	f, err := os.Open(taskDir)
 	if err != nil {
-		return IOStats{}, err
+		return IOStats{}, countSelfIOErr(err)
 	}
 	entries, err := f.ReadDir(-1)
 	_ = f.Close()
 	if err != nil {
-		return IOStats{}, err
+		return IOStats{}, countSelfIOErr(err)
 	}
 
 	var total IOStats
@@ -54,7 +54,7 @@ func SelfIO(procRoot string, pid int32) (IOStats, error) {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			return IOStats{}, err
+			return IOStats{}, countSelfIOErr(err)
 		}
 		total.add(st)
 		live = true

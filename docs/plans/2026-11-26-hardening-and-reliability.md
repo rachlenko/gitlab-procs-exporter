@@ -198,11 +198,11 @@ Measure first; keep only changes that show a win in benchmarks.
 **Files:**
 - Modify: `main.go`, `exporter/procio_linux.go`, tests/benchmarks
 
-- [ ] 1. Add a benchmark of one scrape over N synthetic cached entries; record baseline allocs/op in the commit body.
-- [ ] 2. Derive CPU percent from the already-read `Times()` delta instead of calling `Percent(0)` (saves a /proc/<pid>/stat read per PID). Prove numerical equivalence within tolerance in a test, otherwise drop this item.
-- [ ] 3. `SelfIO`: stop allocating a path per thread (reuse a buffer / `strconv.AppendInt`), and count/log (debug) read errors instead of silently emitting 0. Do NOT change metric names; emit nothing extra to `/metrics` without an explicit decision.
-- [ ] 4. Cache the redacted `/api/processes` environ per `(pid, createTime)` only if a benchmark shows >20% gain; otherwise skip and mark `[x] skipped - no measurable win`.
-- [ ] 5. Run: `go test -race ./... && go test -bench . -benchmem ./exporter/ .`.
+- [x] 1. Add a benchmark of one scrape over N synthetic cached entries; record baseline allocs/op in the commit body. (BenchmarkScrapePids, up to 100 live pids, warm cache: baseline 12.6 ms, 1.31 MB, 9444 allocs/op)
+- [x] 2. Derive CPU percent from the already-read `Times()` delta instead of calling `Percent(0)` (saves a /proc/<pid>/stat read per PID). Prove numerical equivalence within tolerance in a test, otherwise drop this item. (done: procEntry.cpuPercent, 7925 allocs/op, ~10 ms; equivalence test vs gopsutil Percent(0))
+- [x] 3. `SelfIO`: stop allocating a path per thread (reuse a buffer / `strconv.AppendInt`), and count/log (debug) read errors instead of silently emitting 0. Do NOT change metric names; emit nothing extra to `/metrics` without an explicit decision. (done: unexpected errors counted via exporter.SelfIOErrors and logged once; the path-buffer change showed identical 107 allocs/op, dominated by os.Open, so filepath.Join was kept as simpler)
+- [x] 4. Cache the redacted `/api/processes` environ per `(pid, createTime)` only if a benchmark shows >20% gain; otherwise skip and mark `[x] skipped - no measurable win`. (skipped - BenchmarkServeAPIProcesses shows redaction is ~48% of the handler, but a cache keyed by (pid, createTime) would go stale on exec-time environ refresh and risks serving outdated redaction; not worth it for a low-traffic endpoint)
+- [x] 5. Run: `go test -race ./... && go test -bench . -benchmem ./exporter/ .`.
 
 ### Task 13: Build, packaging, docs and plan hygiene (MEDIUM/LOW)
 

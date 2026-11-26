@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/rachlenko/gitlab-procs-exporter/exporter"
+	"github.com/shirou/gopsutil/v3/process"
 )
 
 func TestServeDashboard(t *testing.T) {
@@ -1112,5 +1113,119 @@ func TestRunInfoAction(t *testing.T) {
 	}
 	if code := runInfoAction(&buf, actionRun); code != 0 {
 		t.Errorf("non-info action exit = %d, want 0", code)
+	}
+}
+
+// BenchmarkScrapePids measures one steady-state scrape over a warm procCache of
+// live PIDs (static metadata already cached), i.e. the per-scrape /proc reads.
+func BenchmarkScrapePids(b *testing.B) {
+	pids, err := process.Pids()
+	if err != nil {
+		b.Skipf("cannot list pids: %v", err)
+	}
+	const maxPids = 100
+	if len(pids) > maxPids {
+		pids = pids[:maxPids]
+	}
+	store := exporter.NewHistoryStore()
+	cache := make(map[int32]*procEntry)
+	scrapePids(store, cache, pids, false, liveProcessEntry) // warm the cache
+
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		scrapePids(store, cache, pids, false, liveProcessEntry)
+	}
+}
+
+func TestProcEntryCPUPercent(t *testing.T) {
+	// Arrange
+	e := &procEntry{}
+	t0 := time.Unix(1000, 0)
+
+	// Act / Assert: first sample has no baseline, like gopsutil Percent(0).
+	if got := e.cpuPercent(10, t0); got != 0 {
+		t.Fatalf("first sample = %v, want 0", got)
+	}
+	// 2 CPU-seconds over 4 wall-seconds = 50%.
+	if got := e.cpuPercent(12, t0.Add(4*time.Second)); got != 50 {
+		t.Fatalf("second sample = %v, want 50", got)
+	}
+	// Multi-threaded process may exceed 100%.
+	if got := e.cpuPercent(20, t0.Add(8*time.Second)); got != 200 {
+		t.Fatalf("third sample = %v, want 200", got)
+	}
+	// Non-advancing clock must not divide by zero.
+	if got := e.cpuPercent(21, t0.Add(8*time.Second)); got != 0 {
+		t.Fatalf("zero dt = %v, want 0", got)
+	}
+}
+
+// TestProcEntryCPUPercentMatchesGopsutil proves the Times()-delta derivation
+// agrees with gopsutil's Percent(0) on a live, CPU-busy process.
+func TestProcEntryCPUPercentMatchesGopsutil(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("linux /proc only")
+	}
+	p, err := process.NewProcess(int32(os.Getpid())) //nolint:gosec // pid fits int32
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &procEntry{}
+	prime := func() {
+		times, err := p.Times()
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.cpuPercent(times.Total(), time.Now())
+		if _, err := p.Percent(0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prime()
+
+	deadline := time.Now().Add(300 * time.Millisecond)
+	x := 0
+	for time.Now().Before(deadline) {
+		x++
+	}
+	_ = x
+
+	times, err := p.Times()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := e.cpuPercent(times.Total(), time.Now())
+	theirs, err := p.Percent(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mine <= 0 || theirs <= 0 {
+		t.Fatalf("expected busy process, got mine=%v theirs=%v", mine, theirs)
+	}
+	if diff := mine - theirs; diff > 15 || diff < -15 {
+		t.Fatalf("mine=%v theirs=%v differ by more than 15 points", mine, theirs)
+	}
+}
+
+func BenchmarkServeAPIProcesses(b *testing.B) {
+	store := exporter.NewHistoryStore()
+	env := map[string]string{
+		"USER": "gitlab-runner", "DB_PASSWORD": "super-secret-password-xyz", //nolint:gosec // fake secret
+		"CI_SERVER": "https://gitlab.example.com", "PORT": "8000", "HOST": "0.0.0.0",
+		"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/home/runner", "LANG": "C.UTF-8",
+	}
+	for i := int32(1); i <= 100; i++ {
+		store.AddSample(exporter.ProcessSample{
+			Timestamp: time.Now(), PID: 3000 + i, Name: "worker", CmdLine: "/usr/bin/worker --x",
+			Environ: env, CreateTime: 500, IsActive: true,
+		})
+	}
+	req := httptest.NewRequestWithContext(context.Background(), "GET", "/api/processes", nil)
+
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		serveAPIProcesses(httptest.NewRecorder(), req, store, nil)
 	}
 }

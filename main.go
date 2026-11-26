@@ -612,6 +612,28 @@ type procEntry struct {
 	environ    map[string]string
 	podUID     string
 	createTime int64
+
+	// Previous cumulative CPU time and its wall-clock instant, so the CPU
+	// percent is derived from the Times() read the scrape already does instead
+	// of a second /proc/<pid>/stat read inside Percent(0).
+	lastCPUTotal float64
+	lastCPUAt    time.Time
+}
+
+// cpuPercent returns the CPU percent since the previous call (0 on the first),
+// matching gopsutil's Percent(0): delta CPU seconds / delta wall seconds * 100.
+// total is cpu.TimesStat.Total(), the same quantity Percent(0) differences.
+func (e *procEntry) cpuPercent(total float64, now time.Time) float64 {
+	prevTotal, prevAt := e.lastCPUTotal, e.lastCPUAt
+	e.lastCPUTotal, e.lastCPUAt = total, now
+	if prevAt.IsZero() {
+		return 0
+	}
+	dt := now.Sub(prevAt).Seconds()
+	if dt <= 0 {
+		return 0
+	}
+	return (total - prevTotal) / dt * 100
 }
 
 // liveProcessEntry returns the cached *procEntry for pid, evicting the entry
@@ -692,6 +714,9 @@ func refreshIfExecd(entry *procEntry) {
 	entry.cmdline, entry.environ = readCmdlineEnviron(entry.proc)
 }
 
+// selfIOErrOnce limits the unexpected-SelfIO-error log line to one per process.
+var selfIOErrOnce sync.Once
+
 type entryLookup func(procCache map[int32]*procEntry, pid int32, inCluster bool, now time.Time) (*procEntry, error)
 
 func scrape(store *exporter.HistoryStore, procCache map[int32]*procEntry, inCluster bool) {
@@ -719,16 +744,13 @@ func scrapePids(store *exporter.HistoryStore, procCache map[int32]*procEntry, pi
 		refreshIfExecd(entry)
 		p := entry.proc
 
-		// CPU Usage percent
-		cpuUsage, err := p.Percent(0)
-		if err != nil {
-			cpuUsage = 0.0
-		}
-
-		// Cumulative CPU seconds (user+system) — feeds the _total counter.
-		var cpuSeconds float64
+		// Cumulative CPU seconds (user+system) feed the _total counter; the
+		// same Times() read yields the CPU percent from the delta since the
+		// previous scrape.
+		var cpuSeconds, cpuUsage float64
 		if times, err := p.Times(); err == nil && times != nil {
 			cpuSeconds = times.User + times.System
+			cpuUsage = entry.cpuPercent(times.Total(), now)
 		}
 
 		// Memory RSS and VMS
@@ -755,6 +777,13 @@ func scrapePids(store *exporter.HistoryStore, procCache map[int32]*procEntry, pi
 		var self exporter.IOStats
 		if st, err := exporter.SelfIO("/proc", pid); err == nil {
 			self = st
+		} else if !errors.Is(err, exporter.ErrNoLiveTask) && !errors.Is(err, os.ErrNotExist) {
+			// Unexpected (typically EACCES when not root): the series reads 0.
+			// Counted inside SelfIO; logged once so it is not a per-PID,
+			// per-scrape flood.
+			selfIOErrOnce.Do(func() {
+				log.Printf("self-IO unreadable for pid %d (further errors counted, not logged): %v", pid, err)
+			})
 		}
 
 		// Add sample to HistoryStore
