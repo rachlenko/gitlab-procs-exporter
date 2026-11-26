@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"github.com/prometheus/client_golang/prometheus"
 	"io"
 	"net"
 	"net/http"
@@ -1227,5 +1228,23 @@ func BenchmarkServeAPIProcesses(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		serveAPIProcesses(httptest.NewRecorder(), req, store, nil)
+	}
+}
+
+func TestMetricsHandlerKeepsPromhttpInstrumentation(t *testing.T) {
+	// Arrange
+	reg := prometheus.NewRegistry()
+	h := metricsHandler(reg)
+
+	// Act: two scrapes so the request counter is populated
+	for i := 0; i < 2; i++ {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+
+	// Assert
+	if !strings.Contains(rec.Body.String(), "promhttp_metric_handler_requests_total") {
+		t.Fatalf("promhttp_metric_handler_requests_total missing from /metrics:\n%s", rec.Body.String())
 	}
 }

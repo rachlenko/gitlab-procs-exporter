@@ -7,10 +7,12 @@ Prometheus process exporter with an active 10-minute sliding cache in-memory buf
 * Cross-compile Windows binaries: `make build-windows` (produces `.bin/gitlab-procs-exporter.exe`, `.bin/jobreport.exe`, and `.bin/jobreport-web.exe`) or `GOOS=windows go build ./...`
 * Format code: `make fmt`
 * Run linters: `make lint`
-* Run unit tests: `make test`
+* Run unit tests: `make test` (`make test-nocache` clears the test cache first; race runs: `go test -race ./...`)
+* End-to-end: `make e2e` (builds, then runs `e2e_test.sh`; `BINARY` overrides the binary path)
 
 ## Project Architecture
 * `main.go` — Entrypoint, configuration setup, background scrapers, Windows service dispatcher, and embedded Web/REST servers. On Windows, detects if launched by SCM (`deploy.IsWindowsService()`) to run under `deploy.RunWindowsService` with graceful stop handling, or runs interactively in console mode.
+* `exporter/redact.go` — `RedactCmdline` (fail-closed argv redaction for the JSON APIs).
 * `exporter/history.go` — Sliding 10-minute `HistoryStore` buffer designed with thread-safe lock pools.
 * `exporter/collector.go` — Custom Prometheus exporter metrics reporting system with credential filtering rules.
 * `exporter/labelbound.go` — The published per-label size contract (`MaxLabelBytes`), the `truncateWithFingerprint` / `environTruncMarker` primitives and `boundLabelWith`.

@@ -72,8 +72,10 @@ The binary manages its own systemd service.
     Tunable: `--service-name`, `--service-user` (default `root`, required to read
     every process's environment and I/O), `--port`, `--interval`.
 
-*   **Update** (Linux, run as root). Downloads the latest release `.deb` from
-    GitHub, installs it with `dpkg`, and restarts the service:
+*   **Update** (Linux, run as root). Downloads the latest release `.deb` and its
+    checksums file from GitHub (https release-asset URLs only), verifies the SHA256,
+    and only then installs it with `dpkg` and restarts the service. The update is
+    refused if the release has no checksums file or the hash does not match:
     ```bash
     sudo gitlab-procs-exporter --update
     ```

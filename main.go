@@ -225,9 +225,10 @@ func main() {
 		log.Fatalf("flag parse error: %v", err)
 	}
 
-	switch resolveAction(runtime.GOOS, opts) {
+	action := resolveAction(runtime.GOOS, opts)
+	switch action {
 	case actionVersion, actionCheckDeps:
-		if code := runInfoAction(os.Stdout, resolveAction(runtime.GOOS, opts)); code != 0 {
+		if code := runInfoAction(os.Stdout, action); code != 0 {
 			os.Exit(code)
 		}
 		return
@@ -425,12 +426,22 @@ func newHandler(store *exporter.HistoryStore, redactKeySubstrings []string) http
 	return newHandlerWithGatherer(store, redactKeySubstrings, prometheus.DefaultGatherer)
 }
 
+// metricsHandler serves gatherer and, when it is also a Registerer, keeps the
+// promhttp_metric_handler_requests_* series that promhttp.Handler() exposed.
+func metricsHandler(gatherer prometheus.Gatherer) http.Handler {
+	h := promhttp.HandlerFor(gatherer, promhttp.HandlerOpts{})
+	if reg, ok := gatherer.(prometheus.Registerer); ok {
+		return promhttp.InstrumentMetricHandler(reg, h)
+	}
+	return h
+}
+
 // newHandlerWithGatherer is newHandler with an explicit /metrics gatherer.
 func newHandlerWithGatherer(store *exporter.HistoryStore, redactKeySubstrings []string, gatherer prometheus.Gatherer) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", serveDashboard)
 	mux.HandleFunc("/static/", serveStatic)
-	mux.Handle("/metrics", promhttp.HandlerFor(gatherer, promhttp.HandlerOpts{}))
+	mux.Handle("/metrics", metricsHandler(gatherer))
 	mux.HandleFunc("/api/processes", func(w http.ResponseWriter, r *http.Request) {
 		serveAPIProcesses(w, r, store, redactKeySubstrings)
 	})

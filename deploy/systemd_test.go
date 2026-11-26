@@ -237,7 +237,8 @@ func TestRenderUnitFileGolden(t *testing.T) {
 	for _, want := range []string{
 		"ProtectProc=default\n",
 		"PrivateDevices=true\n",
-		"CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH\n",
+		"CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_NET_BIND_SERVICE\n",
+		"AmbientCapabilities=CAP_NET_BIND_SERVICE\n",
 		"SystemCallFilter=@system-service\n",
 		"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\n",
 		"ExecStart=/usr/bin/gitlab-procs-exporter --port=9100 --interval=30s\n",

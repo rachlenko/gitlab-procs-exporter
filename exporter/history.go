@@ -1,6 +1,7 @@
 package exporter
 
 import (
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -145,7 +146,7 @@ func (hs *HistoryStore) GetActiveProcesses() []ProcessSample {
 
 // MaxQueryTimelines caps how many process timelines a single QueryHistory call
 // returns, bounding response size and copy cost on busy hosts. Matches beyond
-// the cap are dropped (map iteration order, so the surviving set is arbitrary).
+// the cap are dropped in sorted key order, so the surviving set is stable.
 const MaxQueryTimelines = 500
 
 // QueryHistory returns the historical samples (up to 10 minutes) for a given query (PID or Name).
@@ -156,7 +157,14 @@ func (hs *HistoryStore) QueryHistory(queryType string, value string) map[string]
 	result := make(map[string][]ProcessSample)
 	needle := strings.ToLower(value)
 
-	for key, samples := range hs.processes {
+	keys := make([]string, 0, len(hs.processes))
+	for key := range hs.processes {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys) // deterministic survivors when the cap truncates
+
+	for _, key := range keys {
+		samples := hs.processes[key]
 		if len(result) >= MaxQueryTimelines {
 			break
 		}
