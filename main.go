@@ -107,7 +107,7 @@ func parseFlags(fs *flag.FlagSet, args []string, goos string) (*cliOptions, erro
 	fs.IntVar(&opts.port, "port", 8000, "Port to run the exporter on")
 	fs.StringVar(&opts.listenAddress, "listen-address", "",
 		"Full host:port to listen on (e.g. 127.0.0.1:8000); empty means all interfaces on --port")
-	fs.DurationVar(&opts.scrapeInterval, "interval", 10*time.Second, "Scrape interval (must be > 0)")
+	fs.DurationVar(&opts.scrapeInterval, "interval", deploy.DefaultInterval, "Scrape interval (must be > 0)")
 	fs.BoolVar(&opts.showVersion, "version", false, "Print version information and exit")
 
 	fs.BoolVar(&opts.checkDeps, "check-dependencies", false,

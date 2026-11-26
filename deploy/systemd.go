@@ -1,18 +1,17 @@
 package deploy
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
+	"regexp"
 	"strings"
 	"text/template"
 	"time"
+	"unicode"
 )
 
 // systemdDir is where unit files live, per
@@ -41,8 +40,71 @@ func (c *ServiceConfig) setDefaults() {
 		c.Port = 8000
 	}
 	if c.Interval == 0 {
-		c.Interval = time.Minute
+		c.Interval = DefaultInterval
 	}
+}
+
+// identRe is the allowed shape of ServiceName and ServiceUser: it must start
+// with an alphanumeric (so it can never look like a command-line flag) and may
+// not contain path separators, whitespace or quotes.
+var identRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.@-]*$`)
+
+// hasControlOrQuote reports whether s holds a control character, a quote or a
+// backslash, none of which may appear in a path embedded in a unit file.
+func hasControlOrQuote(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) || r == '"' || r == '\'' || r == '\\' {
+			return true
+		}
+	}
+	return false
+}
+
+// validate rejects values that would let a caller escape the unit file
+// template (directive injection) or the systemd unit directory (path
+// traversal) when running as root.
+func (c ServiceConfig) validate() error {
+	if !identRe.MatchString(c.ServiceName) {
+		return fmt.Errorf("invalid service name %q: must match %s", c.ServiceName, identRe)
+	}
+	if !identRe.MatchString(c.ServiceUser) {
+		return fmt.Errorf("invalid service user %q: must match %s", c.ServiceUser, identRe)
+	}
+	if c.ConfigPath != "" {
+		if !filepath.IsAbs(c.ConfigPath) {
+			return fmt.Errorf("invalid config path %q: must be absolute", c.ConfigPath)
+		}
+		if hasControlOrQuote(c.ConfigPath) {
+			return fmt.Errorf("invalid config path %q: must not contain quotes, backslashes or control characters", c.ConfigPath)
+		}
+	}
+	if c.ExecPath != "" {
+		if !filepath.IsAbs(c.ExecPath) {
+			return fmt.Errorf("invalid executable path %q: must be absolute", c.ExecPath)
+		}
+		if hasControlOrQuote(c.ExecPath) {
+			return fmt.Errorf("invalid executable path %q: must not contain quotes, backslashes or control characters", c.ExecPath)
+		}
+	}
+	return nil
+}
+
+// systemdEscape escapes the characters systemd expands inside ExecStart
+// ("%" specifiers and "$" variables).
+func systemdEscape(s string) string {
+	s = strings.ReplaceAll(s, "%", "%%")
+	return strings.ReplaceAll(s, "$", "$$")
+}
+
+// systemdQuoteArg returns s safe for use as one ExecStart word: unquoted when
+// it holds only plain characters, else double-quoted. Quotes and backslashes
+// are already rejected by validate, so only specifiers need escaping.
+func systemdQuoteArg(s string) string {
+	s = systemdEscape(s)
+	if strings.ContainsAny(s, " \t;") {
+		return `"` + s + `"`
+	}
+	return s
 }
 
 // resolveExecPath returns the path to write into ExecStart: the configured
@@ -89,7 +151,11 @@ PrivateTmp=true
 ProtectControlGroups=true
 ProtectKernelModules=true
 ProtectKernelTunables=true
-RestrictAddressFamilies=AF_INET AF_INET6
+ProtectProc=default
+PrivateDevices=true
+CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RestrictNamespaces=true
 LockPersonality=true
 
@@ -100,6 +166,9 @@ WantedBy=multi-user.target
 // renderUnitFile produces the unit file contents for cfg.
 func renderUnitFile(cfg ServiceConfig) (string, error) {
 	cfg.setDefaults()
+	if err := cfg.validate(); err != nil {
+		return "", err
+	}
 	t, err := template.New("unit").Parse(unitTemplate)
 	if err != nil {
 		return "", err
@@ -114,11 +183,11 @@ func renderUnitFile(cfg ServiceConfig) (string, error) {
 		ConfigPath  string
 	}{
 		Module:      Module,
-		ExecPath:    resolveExecPath(cfg.ExecPath),
+		ExecPath:    systemdQuoteArg(resolveExecPath(cfg.ExecPath)),
 		Port:        cfg.Port,
 		Interval:    cfg.Interval.String(),
 		ServiceUser: cfg.ServiceUser,
-		ConfigPath:  cfg.ConfigPath,
+		ConfigPath:  systemdEscape(cfg.ConfigPath),
 	}
 	if err := t.Execute(&b, data); err != nil {
 		return "", err
@@ -134,18 +203,21 @@ func InstallService(w io.Writer, cfg ServiceConfig) error {
 	cfg.setDefaults()
 	logf := func(format string, a ...any) { fmt.Fprintf(w, "==> "+format+"\n", a...) }
 
-	if runtime.GOOS != "linux" {
-		return fmt.Errorf("systemd deployment is only supported on Linux (this host is %s)", runtime.GOOS)
+	if goos != "linux" {
+		return fmt.Errorf("systemd deployment is only supported on Linux (this host is %s)", goos)
 	}
-	if os.Geteuid() != 0 {
+	if err := cfg.validate(); err != nil {
+		return err
+	}
+	if geteuid() != 0 {
 		return fmt.Errorf("must run as root (try: sudo %s --deploy-as-systemd-service)", binaryName)
 	}
-	systemctl, err := exec.LookPath("systemctl")
+	systemctl, err := runner.LookPath("systemctl")
 	if err != nil {
 		return fmt.Errorf("systemctl not found; this targets systemd-based systems: %w", err)
 	}
 	if cfg.ServiceUser != "root" {
-		if _, err := exec.CommandContext(context.Background(), "id", "--", cfg.ServiceUser).CombinedOutput(); err != nil {
+		if _, err := runner.Output("id", "--", cfg.ServiceUser); err != nil {
 			return fmt.Errorf("service user %q does not exist (create it or use ServiceUser=root)", cfg.ServiceUser)
 		}
 	}
@@ -196,13 +268,16 @@ func UninstallService(w io.Writer, cfg ServiceConfig) error {
 	cfg.setDefaults()
 	logf := func(format string, a ...any) { fmt.Fprintf(w, "==> "+format+"\n", a...) }
 
-	if runtime.GOOS != "linux" {
-		return fmt.Errorf("systemd uninstall is only supported on Linux (this host is %s)", runtime.GOOS)
+	if goos != "linux" {
+		return fmt.Errorf("systemd uninstall is only supported on Linux (this host is %s)", goos)
 	}
-	if os.Geteuid() != 0 {
+	if !identRe.MatchString(cfg.ServiceName) {
+		return fmt.Errorf("invalid service name %q: must match %s", cfg.ServiceName, identRe)
+	}
+	if geteuid() != 0 {
 		return fmt.Errorf("must run as root (try: sudo %s --uninstall)", binaryName)
 	}
-	systemctl, err := exec.LookPath("systemctl")
+	systemctl, err := runner.LookPath("systemctl")
 	if err != nil {
 		return fmt.Errorf("systemctl not found; this targets systemd-based systems: %w", err)
 	}
@@ -223,7 +298,7 @@ func UninstallService(w io.Writer, cfg ServiceConfig) error {
 	// Remove the dpkg package that owns the binary. `dpkg -r` is the correct,
 	// DB-safe way to delete a package-managed file (a manual rm would leave the
 	// dpkg database inconsistent).
-	if dpkg, err := exec.LookPath("dpkg"); err == nil {
+	if dpkg, err := runner.LookPath("dpkg"); err == nil {
 		if dpkgInstalled(dpkg, binaryName) {
 			logf("removing dpkg package %s", binaryName)
 			if err := runCmd(w, dpkg, "-r", binaryName); err != nil {
@@ -254,7 +329,5 @@ func removeIfPresent(w io.Writer, path string) error {
 }
 
 func runCmd(w io.Writer, name string, args ...string) error {
-	cmd := exec.CommandContext(context.Background(), name, args...)
-	cmd.Stdout, cmd.Stderr = w, w
-	return cmd.Run()
+	return runner.Run(w, name, args...)
 }

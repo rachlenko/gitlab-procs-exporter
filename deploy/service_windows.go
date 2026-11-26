@@ -28,7 +28,7 @@ func (c *ServiceConfig) setWindowsDefaults() {
 		c.Port = 8000
 	}
 	if c.Interval == 0 {
-		c.Interval = time.Minute
+		c.Interval = DefaultInterval
 	}
 }
 
@@ -132,6 +132,12 @@ func RunWindowsService(serviceName string, runFn func(ctx context.Context) error
 func InstallWindowsService(w io.Writer, cfg ServiceConfig) error {
 	cfg.setWindowsDefaults()
 	logf := func(format string, a ...any) { fmt.Fprintf(w, "==> "+format+"\n", a...) }
+
+	absConfig, err := absConfigPath(cfg.ConfigPath)
+	if err != nil {
+		return err
+	}
+	cfg.ConfigPath = absConfig
 
 	execPath := resolveWindowsExecPath(cfg.ExecPath)
 	args := windowsServiceArgs(cfg)

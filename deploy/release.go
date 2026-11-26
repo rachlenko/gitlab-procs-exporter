@@ -1,17 +1,24 @@
 package deploy
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
-	"os/exec"
+	"path"
 	"runtime"
 	"strings"
 	"time"
 )
+
+// goarch is the host architecture; a variable so tests can pick an asset.
+var goarch = runtime.GOARCH
 
 // releaseAPIURL returns the GitHub "latest release" API endpoint for the repo.
 func releaseAPIURL() string {
@@ -93,61 +100,157 @@ func pickDebAsset(rel ghRelease, goarch string) (ghAsset, error) {
 	return ghAsset{}, fmt.Errorf("no asset matching %s*%s in release %s", prefix, suffix, rel.TagName)
 }
 
-// downloadFile fetches url into a new temp file using curl or wget and returns
-// its path. The caller is responsible for removing the file.
-func downloadFile(w io.Writer, url string) (string, error) {
+// Release-asset trust policy. Package variables so tests can point them at an
+// httptest TLS server.
+var (
+	// allowedAssetHost is the only host assets may be downloaded from.
+	allowedAssetHost = "github.com"
+	// allowedAssetPathPrefix restricts downloads to this repo's release assets.
+	allowedAssetPathPrefix = "/" + strings.TrimPrefix(Module, "github.com/") + "/releases/download/"
+	// downloadClient fetches release assets (HTTPS only; see validateAssetURL).
+	downloadClient = &http.Client{Timeout: 5 * time.Minute}
+)
+
+const (
+	maxDebBytes       = 256 << 20
+	maxChecksumsBytes = 1 << 20
+)
+
+// validateAssetURL accepts only HTTPS URLs on the release-asset path of this
+// repository, so a tampered API response cannot redirect root's dpkg at an
+// arbitrary host.
+func validateAssetURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid asset URL %q: %w", raw, err)
+	}
+	if u.Scheme != "https" {
+		return fmt.Errorf("refusing asset URL %q: scheme must be https", raw)
+	}
+	if u.User != nil {
+		return fmt.Errorf("refusing asset URL %q: userinfo not allowed", raw)
+	}
+	if u.Host != allowedAssetHost {
+		return fmt.Errorf("refusing asset URL %q: host must be %s", raw, allowedAssetHost)
+	}
+	if !strings.HasPrefix(path.Clean(u.Path)+"/", allowedAssetPathPrefix) {
+		return fmt.Errorf("refusing asset URL %q: path must be under %s", raw, allowedAssetPathPrefix)
+	}
+	return nil
+}
+
+// pickChecksumsAsset selects the goreleaser checksums file of the release.
+func pickChecksumsAsset(rel ghRelease) (ghAsset, error) {
+	for _, a := range rel.Assets {
+		if strings.HasPrefix(a.Name, binaryName+"_") && strings.HasSuffix(a.Name, "_checksums.txt") {
+			return a, nil
+		}
+	}
+	return ghAsset{}, fmt.Errorf("release %s has no checksums file; refusing to install unverified package", rel.TagName)
+}
+
+// fetch downloads a validated URL into dst, failing when it exceeds limit.
+func fetch(rawURL string, dst io.Writer, limit int64) error {
+	if err := validateAssetURL(rawURL); err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, rawURL, nil)
+	if err != nil {
+		return fmt.Errorf("building request for %s: %w", rawURL, err)
+	}
+	resp, err := downloadClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("downloading %s: %w", rawURL, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("downloading %s: %s", rawURL, resp.Status)
+	}
+	n, err := io.Copy(dst, io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return fmt.Errorf("downloading %s: %w", rawURL, err)
+	}
+	if n > limit {
+		return fmt.Errorf("downloading %s: exceeds %d bytes", rawURL, limit)
+	}
+	return nil
+}
+
+// parseChecksum finds the SHA256 for name in a "sha256sum"-style listing.
+func parseChecksum(listing, name string) (string, error) {
+	for _, line := range strings.Split(listing, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && strings.TrimPrefix(fields[1], "*") == name {
+			return strings.ToLower(fields[0]), nil
+		}
+	}
+	return "", fmt.Errorf("no checksum entry for %s", name)
+}
+
+// downloadVerified fetches the .deb into a new temp file and verifies its
+// SHA256 against the release checksums file. The caller removes the file; on
+// any failure no file is left behind.
+func downloadVerified(rel ghRelease, asset ghAsset) (string, error) {
+	sums, err := pickChecksumsAsset(rel)
+	if err != nil {
+		return "", err
+	}
+	var sumBuf bytes.Buffer
+	if err := fetch(sums.DownloadURL, &sumBuf, maxChecksumsBytes); err != nil {
+		return "", err
+	}
+	want, err := parseChecksum(sumBuf.String(), asset.Name)
+	if err != nil {
+		return "", err
+	}
+
 	f, err := os.CreateTemp("", binaryName+"-*.deb")
 	if err != nil {
 		return "", fmt.Errorf("creating temp file: %w", err)
 	}
-	path := f.Name()
-	_ = f.Close()
-
-	var cmd *exec.Cmd
-	switch {
-	case lookPath("curl") != "":
-		cmd = exec.CommandContext(context.Background(), "curl", "-fsSL", "-o", path, url)
-	case lookPath("wget") != "":
-		cmd = exec.CommandContext(context.Background(), "wget", "-q", "-O", path, url)
-	default:
-		_ = os.Remove(path)
-		return "", fmt.Errorf("neither curl nor wget found; run --check-dependencies")
+	name := f.Name()
+	fail := func(err error) (string, error) {
+		_ = f.Close()
+		_ = os.Remove(name)
+		return "", err
 	}
-	cmd.Stdout, cmd.Stderr = w, w
-	if err := cmd.Run(); err != nil {
-		_ = os.Remove(path)
-		return "", fmt.Errorf("downloading %s: %w", url, err)
+	h := sha256.New()
+	if err := fetch(asset.DownloadURL, io.MultiWriter(f, h), maxDebBytes); err != nil {
+		return fail(err)
 	}
-	return path, nil
-}
-
-func lookPath(name string) string {
-	p, err := exec.LookPath(name)
-	if err != nil {
-		return ""
+	if got := hex.EncodeToString(h.Sum(nil)); got != want {
+		return fail(fmt.Errorf("checksum mismatch for %s: got %s, want %s", asset.Name, got, want))
 	}
-	return p
+	if err := f.Close(); err != nil {
+		_ = os.Remove(name)
+		return "", err
+	}
+	return name, nil
 }
 
 // UpdateService updates the exporter to the latest GitHub release: it
-// downloads the matching .deb, installs it with dpkg (replacing the
-// dpkg-managed binary in /usr/bin), and restarts the systemd service so the
-// new binary takes effect. Requires Linux and root.
+// downloads the matching .deb, verifies its SHA256 against the release
+// checksums, installs it with dpkg (replacing the dpkg-managed binary in
+// /usr/bin), and restarts the systemd service so the new binary takes effect.
+// Requires Linux and root. Signature verification is a follow-up.
 func UpdateService(w io.Writer, cfg ServiceConfig) error {
 	cfg.setDefaults()
 	logf := func(format string, a ...any) { fmt.Fprintf(w, "==> "+format+"\n", a...) }
 
-	if runtime.GOOS != "linux" {
-		return fmt.Errorf("update is only supported on Linux (this host is %s)", runtime.GOOS)
+	if goos != "linux" {
+		return fmt.Errorf("update is only supported on Linux (this host is %s)", goos)
 	}
-	if os.Geteuid() != 0 {
+	if !identRe.MatchString(cfg.ServiceName) {
+		return fmt.Errorf("invalid service name %q: must match %s", cfg.ServiceName, identRe)
+	}
+	if geteuid() != 0 {
 		return fmt.Errorf("must run as root (try: sudo %s --update)", binaryName)
 	}
-	dpkg, err := exec.LookPath("dpkg")
+	dpkg, err := runner.LookPath("dpkg")
 	if err != nil {
 		return fmt.Errorf("dpkg not found; this targets Debian-based systems: %w", err)
 	}
-	systemctl, err := exec.LookPath("systemctl")
+	systemctl, err := runner.LookPath("systemctl")
 	if err != nil {
 		return fmt.Errorf("systemctl not found; this targets systemd-based systems: %w", err)
 	}
@@ -157,17 +260,18 @@ func UpdateService(w io.Writer, cfg ServiceConfig) error {
 	if err != nil {
 		return err
 	}
-	asset, err := pickDebAsset(rel, runtime.GOARCH)
+	asset, err := pickDebAsset(rel, goarch)
 	if err != nil {
 		return err
 	}
 	logf("latest release is %s; asset %s", rel.TagName, asset.Name)
 
-	deb, err := downloadFile(w, asset.DownloadURL)
+	deb, err := downloadVerified(rel, asset)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.Remove(deb) }()
+	logf("checksum verified")
 
 	logf("installing %s with dpkg", asset.Name)
 	if err := runCmd(w, dpkg, "-i", deb); err != nil {
@@ -189,7 +293,7 @@ func UpdateService(w io.Writer, cfg ServiceConfig) error {
 // ok installed"), as opposed to absent or in the config-files state left
 // behind by a prior removal.
 func dpkgInstalled(dpkg, pkg string) bool {
-	out, err := exec.CommandContext(context.Background(), dpkg, "-s", pkg).Output()
+	out, err := runner.Output(dpkg, "-s", pkg)
 	if err != nil {
 		return false
 	}
@@ -204,7 +308,7 @@ func parseDpkgInstalled(statusOutput string) bool {
 // binaryVersion reports the --version output of the binary at path, or
 // "unknown" if it cannot be run.
 func binaryVersion(path string) string {
-	out, err := exec.CommandContext(context.Background(), path, "--version").Output()
+	out, err := runner.Output(path, "--version")
 	if err != nil {
 		return "unknown"
 	}

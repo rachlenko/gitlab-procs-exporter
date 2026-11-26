@@ -7,9 +7,14 @@ package deploy
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
+	"time"
 )
 
 // Module is the canonical repository path (used to build the GitHub API URL).
@@ -18,6 +23,59 @@ const Module = "github.com/rachlenko/gitlab-procs-exporter"
 // binaryName is the installed binary / systemd unit base name and the .deb
 // asset-name prefix.
 const binaryName = "gitlab-procs-exporter"
+
+// DefaultInterval is the scrape interval used when none is given. It is the
+// single source of truth shared by the exporter's --interval flag default and
+// the service installers, so a deployed service scrapes at the same rate as
+// an interactive run.
+const DefaultInterval = 10 * time.Second
+
+// Test seams: host facts and process execution are routed through these so the
+// root-privileged install/uninstall/update paths run against temp dirs and a
+// fake runner.
+var (
+	goos                  = runtime.GOOS
+	geteuid               = os.Geteuid
+	runner  commandRunner = execRunner{}
+)
+
+// commandRunner abstracts external command execution.
+type commandRunner interface {
+	// LookPath resolves an executable on PATH.
+	LookPath(name string) (string, error)
+	// Run executes the command streaming stdout/stderr to w.
+	Run(w io.Writer, name string, args ...string) error
+	// Output executes the command and returns its stdout.
+	Output(name string, args ...string) ([]byte, error)
+}
+
+type execRunner struct{}
+
+func (execRunner) LookPath(name string) (string, error) { return exec.LookPath(name) }
+
+func (execRunner) Run(w io.Writer, name string, args ...string) error {
+	cmd := exec.CommandContext(context.Background(), name, args...)
+	cmd.Stdout, cmd.Stderr = w, w
+	return cmd.Run()
+}
+
+func (execRunner) Output(name string, args ...string) ([]byte, error) {
+	return exec.CommandContext(context.Background(), name, args...).Output()
+}
+
+// absConfigPath makes a --config path absolute. A Windows service starts with
+// System32 as its working directory, so a relative path would silently point
+// at the wrong place.
+func absConfigPath(p string) (string, error) {
+	if p == "" {
+		return "", nil
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", fmt.Errorf("resolving config path %q: %w", p, err)
+	}
+	return abs, nil
+}
 
 // Status is the outcome of a single dependency check.
 type Status int
@@ -66,10 +124,10 @@ type CheckResult struct {
 // dependency is a downloader (curl or wget) used by --update to fetch the
 // release .deb.
 func CheckDependencies() []CheckResult {
-	if _, err := exec.LookPath("curl"); err == nil {
+	if _, err := runner.LookPath("curl"); err == nil {
 		return []CheckResult{{Name: "downloader", Status: StatusOK, Detail: "curl found"}}
 	}
-	if _, err := exec.LookPath("wget"); err == nil {
+	if _, err := runner.LookPath("wget"); err == nil {
 		return []CheckResult{{Name: "downloader", Status: StatusOK, Detail: "wget found"}}
 	}
 	return []CheckResult{{

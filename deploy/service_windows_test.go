@@ -20,8 +20,8 @@ func TestWindowsServiceConfigDefaults(t *testing.T) {
 	if c.Port != 8000 {
 		t.Errorf("Port = %d, want 8000", c.Port)
 	}
-	if c.Interval != time.Minute {
-		t.Errorf("Interval = %v, want 1m", c.Interval)
+	if c.Interval != DefaultInterval {
+		t.Errorf("Interval = %v, want DefaultInterval", c.Interval)
 	}
 }
 
