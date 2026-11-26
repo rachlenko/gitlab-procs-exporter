@@ -85,14 +85,14 @@ wrong Content-Type on JSON errors; handlers accept any method.
 **Files:**
 - Modify: `main.go`, `main_test.go`, `README.md`
 
-- [ ] 1. Validate in `parseFlags`: `interval > 0`, `0 < port <= 65535`; return an error (no panic). Tests for 0, negative, 0 port, 70000.
-- [ ] 2. Add `--listen-address` (default empty = `:<port>`, per D1). Test parsing and that an explicit loopback address binds there.
-- [ ] 3. Configure `http.Server` with `ReadTimeout`, `WriteTimeout` (generous for large /api/history), `IdleTimeout`, `MaxHeaderBytes`.
-- [ ] 4. Use `signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)`; log the `Shutdown` error; wait for scraper goroutines (`WaitGroup`) before `run` returns.
-- [ ] 5. Start scrapers only AFTER `LoadConfig` succeeds. Move `debug.SetGCPercent(50)` out of the goroutine into `run`.
-- [ ] 6. API handlers: allow only GET/HEAD (405 otherwise), set `Content-Type: application/json` explicitly on errors.
-- [ ] 7. Add a `run()` test on port 0 with a temp config (deferred cleanup): `/metrics` honours a `max_label_bytes` override (guards the `NewProcessCollectorWithConfig` contract), a missing config returns an error, ctx cancel stops server and goroutines (use `goleak`-style manual check, no new dependency).
-- [ ] 8. Run: `go test -race -count=3 . && make lint && GOOS=windows go build ./...`.
+- [x] 1. Validate in `parseFlags`: `interval > 0`, `0 < port <= 65535`; return an error (no panic). Tests for 0, negative, 0 port, 70000.
+- [x] 2. Add `--listen-address` (default empty = `:<port>`, per D1). Test parsing and that an explicit loopback address binds there.
+- [x] 3. Configure `http.Server` with `ReadTimeout`, `WriteTimeout` (generous for large /api/history), `IdleTimeout`, `MaxHeaderBytes`.
+- [x] 4. Use `signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)`; log the `Shutdown` error; wait for scraper goroutines (`WaitGroup`) before `run` returns.
+- [x] 5. Start scrapers only AFTER `LoadConfig` succeeds. Move `debug.SetGCPercent(50)` out of the goroutine into `run`.
+- [x] 6. API handlers: allow only GET/HEAD (405 otherwise), set `Content-Type: application/json` explicitly on errors.
+- [x] 7. Add a `run()` test on port 0 with a temp config (deferred cleanup): `/metrics` honours a `max_label_bytes` override (guards the `NewProcessCollectorWithConfig` contract), a missing config returns an error, ctx cancel stops server and goroutines (use `goleak`-style manual check, no new dependency).
+- [x] 8. Run: `go test -race -count=3 . && make lint && GOOS=windows go build ./...`.
 
 ### Task 5: Scrape-path correctness (HIGH/MEDIUM)
 

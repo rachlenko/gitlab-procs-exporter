@@ -96,6 +96,11 @@ You can control the interval at which the background scraper sweeps system proce
     ./gitlab-procs-exporter --port=8000 --interval=5m
     ```
 
+`--interval` must be greater than 0 and `--port` must be 1-65535; invalid values abort startup with an error.
+
+### Binding Address and Shutdown
+By default the exporter listens on all interfaces (`:<port>`). Use `--listen-address=HOST:PORT` (for example `--listen-address=127.0.0.1:8000`) to bind a specific address; when set it takes precedence over `--port`. The HTTP server enforces read, write and idle timeouts, the JSON APIs (`/api/processes`, `/api/history`) accept only `GET`/`HEAD`, and `SIGINT`/`SIGTERM` trigger a graceful shutdown that waits for the scraper goroutines.
+
 *Note: Accessing full I/O statistics and other users' environment variables requires root privileges. Run with `sudo` in production:*
 ```bash
 sudo ./gitlab-procs-exporter --port=8000 --interval=1m
@@ -161,7 +166,8 @@ Open an elevated PowerShell or Command Prompt ("Run as Administrator") and execu
 Supported deployment flags:
 - `--service-name`: Name of the Windows Service (default: `gitlab-procs-exporter`).
 - `--service-user`: Account under which the service runs (default: `LocalSystem` / `NT AUTHORITY\SYSTEM`).
-- `--port`: Port to listen on (default: `8000`).
+- `--port`: Port to listen on (default: `8000`, range 1-65535).
+- `--listen-address`: Full `host:port` to bind (default: all interfaces on `--port`).
 - `--interval`: Process scraping frequency (default: `1m`).
 - `--config`: Optional path to a YAML configuration file.
 

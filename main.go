@@ -8,12 +8,15 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 	"unique"
 
@@ -21,6 +24,7 @@ import (
 	"github.com/rachlenko/gitlab-procs-exporter/exporter"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/shirou/gopsutil/v3/process"
 )
@@ -47,8 +51,22 @@ func init() {
 // here and the real version is recovered from the embedded build info instead.
 var revision = "dev"
 
+// HTTP server limits. WriteTimeout is generous because /api/history can return
+// a large JSON document for a broad name query.
+const (
+	serverReadTimeout       = 30 * time.Second
+	serverReadHeaderTimeout = 10 * time.Second
+	serverWriteTimeout      = 2 * time.Minute
+	serverIdleTimeout       = 2 * time.Minute
+	serverMaxHeaderBytes    = 64 << 10
+	shutdownTimeout         = 5 * time.Second
+	maxPort                 = 65535
+)
+
 type cliOptions struct {
 	port            int
+	listenAddress   string
+	onListen        func(net.Addr) // test hook: called with the bound address
 	scrapeInterval  time.Duration
 	showVersion     bool
 	checkDeps       bool
@@ -86,7 +104,9 @@ func defaultServiceUser(goos string) string {
 func parseFlags(fs *flag.FlagSet, args []string, goos string) (*cliOptions, error) {
 	opts := &cliOptions{}
 	fs.IntVar(&opts.port, "port", 8000, "Port to run the exporter on")
-	fs.DurationVar(&opts.scrapeInterval, "interval", 10*time.Second, "Scrape interval")
+	fs.StringVar(&opts.listenAddress, "listen-address", "",
+		"Full host:port to listen on (e.g. 127.0.0.1:8000); empty means all interfaces on --port")
+	fs.DurationVar(&opts.scrapeInterval, "interval", 10*time.Second, "Scrape interval (must be > 0)")
 	fs.BoolVar(&opts.showVersion, "version", false, "Print version information and exit")
 
 	fs.BoolVar(&opts.checkDeps, "check-dependencies", false,
@@ -110,8 +130,39 @@ func parseFlags(fs *flag.FlagSet, args []string, goos string) (*cliOptions, erro
 	fs.StringVar(&opts.configPath, "config", "",
 		"Path to a YAML config file with extra environ redaction rules and per-label size limits (max_label_bytes); an unreadable file or an invalid entry aborts startup (also baked into the service definition when deployed)")
 
-	err := fs.Parse(args)
-	return opts, err
+	if err := fs.Parse(args); err != nil {
+		return opts, err
+	}
+	if err := validateOptions(opts); err != nil {
+		return opts, err
+	}
+	return opts, nil
+}
+
+// validateOptions rejects values that would otherwise panic (a non-positive
+// ticker interval) or fail late (an unusable port or listen address).
+func validateOptions(opts *cliOptions) error {
+	if opts.scrapeInterval <= 0 {
+		return fmt.Errorf("invalid --interval %s: must be greater than 0", opts.scrapeInterval)
+	}
+	if opts.port <= 0 || opts.port > maxPort {
+		return fmt.Errorf("invalid --port %d: must be between 1 and %d", opts.port, maxPort)
+	}
+	if opts.listenAddress != "" {
+		if _, _, err := net.SplitHostPort(opts.listenAddress); err != nil {
+			return fmt.Errorf("invalid --listen-address %q: %w", opts.listenAddress, err)
+		}
+	}
+	return nil
+}
+
+// listenAddr returns the address the HTTP server binds: --listen-address when
+// set, otherwise all interfaces on --port (the historical behaviour).
+func listenAddr(opts *cliOptions) string {
+	if opts.listenAddress != "" {
+		return opts.listenAddress
+	}
+	return fmt.Sprintf(":%d", opts.port)
 }
 
 func resolveAction(goos string, opts *cliOptions) actionType {
@@ -227,7 +278,7 @@ func main() {
 		return
 	}
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
 	if err := run(ctx, opts); err != nil {
@@ -236,15 +287,9 @@ func main() {
 }
 
 func run(ctx context.Context, opts *cliOptions) error {
-	store := exporter.NewHistoryStore()
-
-	inCluster := exporter.InCluster()
-
-	// Start background scraping thread
-	go startScraper(ctx, store, opts.scrapeInterval, inCluster)
-
 	// Load optional config for extra environ redaction rules and label-size
-	// overrides (fail-fast: a rejected override must not start silently).
+	// overrides (fail-fast: a rejected override must not start silently, and
+	// no scraper goroutine may be left running when it does).
 	var cfg *exporter.Config
 	var redactKeySubstrings []string
 	if opts.configPath != "" {
@@ -256,9 +301,30 @@ func run(ctx context.Context, opts *cliOptions) error {
 		redactKeySubstrings = cfg.RedactKeySubstrings
 	}
 
-	// Register Prometheus custom collector
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(50)
+	}
+
+	store := exporter.NewHistoryStore()
+	inCluster := exporter.InCluster()
+
+	// A private registry keeps run re-entrant; the Go and process collectors
+	// the default registry ships with are registered to keep /metrics identical.
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	collector := exporter.NewProcessCollectorWithConfig(store, cfg)
-	prometheus.MustRegister(collector)
+	reg.MustRegister(collector)
+
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	scrapeCtx, stopScrapers := context.WithCancel(ctx)
+	defer stopScrapers()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		startScraper(scrapeCtx, store, opts.scrapeInterval, inCluster)
+	}()
 
 	// When running inside Kubernetes, also export per-job pod resource requests.
 	if inCluster {
@@ -267,28 +333,42 @@ func run(ctx context.Context, opts *cliOptions) error {
 		if err != nil {
 			log.Printf("kube: disabled (kubelet client init failed: %v)", err)
 		} else {
-			go startKubeScraper(ctx, kubeStore, client, opts.scrapeInterval)
-			prometheus.MustRegister(exporter.NewKubeCollectorWithConfig(store, kubeStore, cfg, collector))
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				startKubeScraper(scrapeCtx, kubeStore, client, opts.scrapeInterval)
+			}()
+			reg.MustRegister(exporter.NewKubeCollectorWithConfig(store, kubeStore, cfg, collector))
 			log.Printf("kube: enabled, polling kubelet at %s", client.BaseURL()) //nolint:gosec // G706: BaseURL is a fixed in-cluster address
 		}
 	}
 
-	// Configure HTTP Routes
-	handler := newHandler(store, redactKeySubstrings)
-
-	log.Printf("Starting GitLab Process History Exporter %s on :%d", version(), opts.port)        //nolint:gosec // G706: port is an operator-supplied flag
-	log.Printf("Embedded web dashboard available at http://localhost:%d/", opts.port)             //nolint:gosec // G706: port is an operator-supplied flag
-	log.Printf("Prometheus metrics endpoint available at http://localhost:%d/metrics", opts.port) //nolint:gosec // G706: port is an operator-supplied flag
-
 	srv := &http.Server{
-		Addr:              fmt.Sprintf(":%d", opts.port),
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
+		Addr:              listenAddr(opts),
+		Handler:           newHandlerWithGatherer(store, redactKeySubstrings, reg),
+		ReadTimeout:       serverReadTimeout,
+		ReadHeaderTimeout: serverReadHeaderTimeout,
+		WriteTimeout:      serverWriteTimeout,
+		IdleTimeout:       serverIdleTimeout,
+		MaxHeaderBytes:    serverMaxHeaderBytes,
 	}
+
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", srv.Addr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", srv.Addr, err)
+	}
+	if opts.onListen != nil {
+		opts.onListen(ln.Addr())
+	}
+
+	log.Printf("Starting GitLab Process History Exporter %s on %s", version(), ln.Addr()) //nolint:gosec // G706: address is an operator-supplied flag
+	log.Printf("Embedded web dashboard available at http://%s/", ln.Addr())               //nolint:gosec // G706: address is an operator-supplied flag
+	log.Printf("Prometheus metrics endpoint available at http://%s/metrics", ln.Addr())   //nolint:gosec // G706: address is an operator-supplied flag
 
 	serverErr := make(chan error, 1)
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serverErr <- err
 		}
 		close(serverErr)
@@ -296,9 +376,11 @@ func run(ctx context.Context, opts *cliOptions) error {
 
 	select {
 	case <-ctx.Done():
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer shutdownCancel()
-		_ = srv.Shutdown(shutdownCtx)
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			log.Printf("HTTP server shutdown: %v", err)
+		}
 		return nil
 	case err := <-serverErr:
 		if err != nil {
@@ -322,10 +404,15 @@ func version() string {
 
 // newHandler builds the HTTP routes wrapped in the security headers middleware.
 func newHandler(store *exporter.HistoryStore, redactKeySubstrings []string) http.Handler {
+	return newHandlerWithGatherer(store, redactKeySubstrings, prometheus.DefaultGatherer)
+}
+
+// newHandlerWithGatherer is newHandler with an explicit /metrics gatherer.
+func newHandlerWithGatherer(store *exporter.HistoryStore, redactKeySubstrings []string, gatherer prometheus.Gatherer) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", serveDashboard)
 	mux.HandleFunc("/static/", serveStatic)
-	mux.Handle("/metrics", promhttp.Handler())
+	mux.Handle("/metrics", promhttp.HandlerFor(gatherer, promhttp.HandlerOpts{}))
 	mux.HandleFunc("/api/processes", func(w http.ResponseWriter, r *http.Request) {
 		serveAPIProcesses(w, r, store, redactKeySubstrings)
 	})
@@ -379,7 +466,28 @@ func serveStatic(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
+// apiMethodAllowed enforces GET/HEAD on the JSON APIs; otherwise it writes a
+// JSON 405 and reports false.
+func apiMethodAllowed(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return true
+	}
+	w.Header().Set("Allow", "GET, HEAD")
+	writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+	return false
+}
+
+// writeJSONError replies with a JSON error body and a matching Content-Type.
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
 func serveAPIProcesses(w http.ResponseWriter, r *http.Request, store *exporter.HistoryStore, redactKeySubstrings []string) {
+	if !apiMethodAllowed(w, r) {
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	active := store.GetActiveProcesses()
 	for i := range active {
@@ -390,6 +498,9 @@ func serveAPIProcesses(w http.ResponseWriter, r *http.Request, store *exporter.H
 }
 
 func serveAPIHistory(w http.ResponseWriter, r *http.Request, store *exporter.HistoryStore, redactKeySubstrings []string) {
+	if !apiMethodAllowed(w, r) {
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 
 	pidStr := r.URL.Query().Get("pid")
@@ -401,7 +512,7 @@ func serveAPIHistory(w http.ResponseWriter, r *http.Request, store *exporter.His
 	} else if nameStr != "" {
 		history = store.QueryHistory("name", nameStr)
 	} else {
-		http.Error(w, `{"error": "Missing 'pid' or 'name' query parameter"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "Missing 'pid' or 'name' query parameter")
 		return
 	}
 
@@ -431,9 +542,6 @@ func intern(s string) string {
 
 // Background scraper with process object reuse for CPU calculation accuracy
 func startScraper(ctx context.Context, store *exporter.HistoryStore, interval time.Duration, inCluster bool) {
-	if os.Getenv("GOGC") == "" {
-		debug.SetGCPercent(50)
-	}
 	procCache := make(map[int32]*procEntry)
 
 	ticker := time.NewTicker(interval)

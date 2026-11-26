@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -804,5 +807,199 @@ func TestStaticAssetsServed(t *testing.T) {
 	h.ServeHTTP(rr, httptest.NewRequestWithContext(context.Background(), "GET", "/static/../main.go", nil))
 	if rr.Code == http.StatusOK {
 		t.Error("unexpected 200 for unknown static path")
+	}
+}
+
+func TestParseFlagsValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{"zero interval", []string{"--interval=0s"}, "--interval"},
+		{"negative interval", []string{"--interval=-5s"}, "--interval"},
+		{"zero port", []string{"--port=0"}, "--port"},
+		{"negative port", []string{"--port=-1"}, "--port"},
+		{"port too large", []string{"--port=70000"}, "--port"},
+		{"listen address without port", []string{"--listen-address=127.0.0.1"}, "--listen-address"},
+		{"valid max port", []string{"--port=65535"}, ""},
+		{"valid loopback listen", []string{"--listen-address=127.0.0.1:9100"}, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := flag.NewFlagSet("validation", flag.ContinueOnError)
+			_, err := parseFlags(fs, tc.args, "linux")
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+
+func TestListenAddr(t *testing.T) {
+	if got := listenAddr(&cliOptions{port: 8000}); got != ":8000" {
+		t.Errorf("default listen addr = %q, want :8000", got)
+	}
+	if got := listenAddr(&cliOptions{port: 8000, listenAddress: "127.0.0.1:9100"}); got != "127.0.0.1:9100" {
+		t.Errorf("explicit listen addr = %q", got)
+	}
+}
+
+func TestAPIMethodsAndJSONErrors(t *testing.T) {
+	h := newHandler(exporter.NewHistoryStore(), nil)
+	for _, path := range []string{"/api/processes", "/api/history?pid=1"} {
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, httptest.NewRequestWithContext(context.Background(), http.MethodPost, path, nil))
+		if rr.Code != http.StatusMethodNotAllowed {
+			t.Errorf("POST %s: status %d, want 405", path, rr.Code)
+		}
+		if ct := rr.Header().Get("Content-Type"); ct != "application/json" {
+			t.Errorf("POST %s: Content-Type %q, want application/json", path, ct)
+		}
+		if rr.Header().Get("Allow") != "GET, HEAD" {
+			t.Errorf("POST %s: missing Allow header", path)
+		}
+	}
+
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequestWithContext(context.Background(), http.MethodHead, "/api/processes", nil))
+	if rr.Code != http.StatusOK {
+		t.Errorf("HEAD /api/processes: status %d, want 200", rr.Code)
+	}
+
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/history", nil))
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("missing params: status %d, want 400", rr.Code)
+	}
+	if ct := rr.Header().Get("Content-Type"); ct != "application/json" {
+		t.Errorf("400 Content-Type %q, want application/json", ct)
+	}
+	var body map[string]string
+	if err := json.NewDecoder(rr.Body).Decode(&body); err != nil || body["error"] == "" {
+		t.Errorf("400 body not a JSON error: %v %v", body, err)
+	}
+}
+
+// startRun launches run on an ephemeral port and returns its base URL, a
+// cancel func and a channel carrying run's result.
+func startRun(t *testing.T, opts *cliOptions) (string, context.CancelFunc, <-chan error) {
+	t.Helper()
+	addrCh := make(chan net.Addr, 1)
+	opts.onListen = func(a net.Addr) { addrCh <- a }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, opts) }()
+	select {
+	case a := <-addrCh:
+		return "http://" + a.String(), cancel, done
+	case err := <-done:
+		cancel()
+		t.Fatalf("run returned before listening: %v", err)
+	case <-time.After(10 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for listener")
+	}
+	return "", cancel, done
+}
+
+func TestRunMissingConfigReturnsErrorWithoutLeakingGoroutines(t *testing.T) {
+	before := runtime.NumGoroutine()
+	opts := &cliOptions{listenAddress: "127.0.0.1:0", scrapeInterval: time.Second, configPath: "/nonexistent/config.yaml"}
+	err := run(context.Background(), opts)
+	if err == nil || !strings.Contains(err.Error(), "config") {
+		t.Fatalf("expected config error, got %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if after := runtime.NumGoroutine(); after > before {
+		t.Errorf("goroutines leaked on config failure: before=%d after=%d", before, after)
+	}
+}
+
+func TestRunHonoursMaxLabelBytesAndStopsCleanly(t *testing.T) {
+	const limit = 60
+	dir := t.TempDir()
+	cfgPath := dir + "/config.yaml"
+	if err := os.WriteFile(cfgPath, []byte("max_label_bytes:\n  cmdline: 60\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// A child with a very long argv: under the default 2048-byte cmdline limit
+	// it would be exported whole, so a short label proves the override applied.
+	args := []string{"30"}
+	for range 40 {
+		args = append(args, "0000000000")
+	}
+	child := exec.CommandContext(context.Background(), "sleep", args...)
+	if err := child.Start(); err != nil {
+		t.Skipf("cannot start sleep: %v", err)
+	}
+	defer func() { _ = child.Process.Kill(); _ = child.Wait() }()
+
+	before := runtime.NumGoroutine()
+	opts := &cliOptions{listenAddress: "127.0.0.1:0", scrapeInterval: 50 * time.Millisecond, configPath: cfgPath}
+	base, cancel, done := startRun(t, opts)
+	defer cancel()
+
+	if !strings.HasPrefix(base, "http://127.0.0.1:") {
+		t.Fatalf("expected loopback bind, got %s", base)
+	}
+
+	var line, body string
+	deadline := time.Now().Add(10 * time.Second)
+	for line == "" && time.Now().Before(deadline) {
+		resp, err := http.Get(base + "/metrics") //nolint:gosec,noctx // test against local ephemeral listener
+		if err == nil {
+			b, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			body = string(b)
+			for _, l := range strings.Split(body, "\n") {
+				if !strings.HasPrefix(l, "#") && strings.Contains(l, `cmdline="sleep 30 `) {
+					line = l
+					break
+				}
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !strings.Contains(body, "go_goroutines") {
+		t.Errorf("/metrics lost the default Go collector metrics")
+	}
+	if line == "" {
+		t.Fatalf("child process series not exported:\n%.500s", body)
+	}
+	i := strings.Index(line, `cmdline="`) + len(`cmdline="`)
+	val := line[i : i+strings.Index(line[i:], `"`)]
+	// A cut value is prefix + truncation marker; the whole 448-byte argv
+	// surviving would mean the override was dropped.
+	if !strings.Contains(val, "[len=448;") || len(val) >= 448 {
+		t.Fatalf("cmdline label not cut by the max_label_bytes override of %d: %q", limit, val)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("run returned error on cancel: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("run did not return after context cancel")
+	}
+
+	// Manual goroutine-leak check: scraper and server goroutines must be gone.
+	deadline = time.Now().Add(5 * time.Second)
+	for runtime.NumGoroutine() > before && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if after := runtime.NumGoroutine(); after > before {
+		buf := make([]byte, 1<<16)
+		n := runtime.Stack(buf, true)
+		t.Errorf("goroutines leaked after run: before=%d after=%d\n%s", before, after, buf[:n])
 	}
 }
