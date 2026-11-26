@@ -70,11 +70,11 @@ over-long-value guard that `scrubEnviron` has, contradicting the CLAUDE.md invar
 - Modify: `exporter/collector.go` (or a new `exporter/redact.go` if it keeps files small)
 - Modify: `exporter/collector_test.go`, `main.go`, `main_test.go`
 
-- [ ] 1. Add `exporter.RedactCmdline(cmdline string, extraSubstrings []string) string`: redact the value of `--key=value`, `--key value`, `-p<value>`, `-p value` where key matches `IsSecretKey`/operator substrings, and any token for which `IsSecretValue` is true; also `Authorization:`/`Bearer` header arguments. Fail closed.
-- [ ] 2. In `RedactEnviron`, apply the same over-long-value rule as `scrubEnviron` (replace WHOLE value with `environTruncMarker()`, no prefix, no digest) and cap the variable count consistently. Share constants, do not duplicate them.
-- [ ] 3. Route `CmdLine` through `RedactCmdline` in both JSON handlers (D4). Do NOT change the `/metrics` cmdline label.
-- [ ] 4. Table-driven tests: token flags, `-p` forms, JSON/PEM blob under an innocuous key, bounded size, idempotence, and a test asserting `RedactEnviron` and `scrubEnviron` agree on a shared corpus.
-- [ ] 5. Update CLAUDE.md invariant text accordingly. Run: `go test -race ./exporter/ . && make lint`.
+- [x] 1. Add `exporter.RedactCmdline(cmdline string, extraSubstrings []string) string`: redact the value of `--key=value`, `--key value`, `-p<value>`, `-p value` where key matches `IsSecretKey`/operator substrings, and any token for which `IsSecretValue` is true; also `Authorization:`/`Bearer` header arguments. Fail closed.
+- [x] 2. In `RedactEnviron`, apply the same over-long-value rule as `scrubEnviron` (replace WHOLE value with `environTruncMarker()`, no prefix, no digest) and cap the variable count consistently. Share constants, do not duplicate them.
+- [x] 3. Route `CmdLine` through `RedactCmdline` in both JSON handlers (D4). Do NOT change the `/metrics` cmdline label.
+- [x] 4. Table-driven tests: token flags, `-p` forms, JSON/PEM blob under an innocuous key, bounded size, idempotence, and a test asserting `RedactEnviron` and `scrubEnviron` agree on a shared corpus.
+- [x] 5. Update CLAUDE.md invariant text accordingly. Run: `go test -race ./exporter/ . && make lint`.
 
 ### Task 4: Exporter HTTP server hardening and flag validation (HIGH/MEDIUM)
 

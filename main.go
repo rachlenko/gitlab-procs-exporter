@@ -384,6 +384,7 @@ func serveAPIProcesses(w http.ResponseWriter, r *http.Request, store *exporter.H
 	active := store.GetActiveProcesses()
 	for i := range active {
 		active[i].Environ = exporter.RedactEnviron(active[i].Environ, redactKeySubstrings)
+		active[i].CmdLine = exporter.RedactCmdline(active[i].CmdLine, redactKeySubstrings)
 	}
 	_ = json.NewEncoder(w).Encode(active)
 }
@@ -414,8 +415,10 @@ func serveAPIHistory(w http.ResponseWriter, r *http.Request, store *exporter.His
 			continue
 		}
 		redacted := exporter.RedactEnviron(samples[len(samples)-1].Environ, redactKeySubstrings)
+		cmdline := exporter.RedactCmdline(samples[len(samples)-1].CmdLine, redactKeySubstrings)
 		for i := range samples {
 			samples[i].Environ = redacted
+			samples[i].CmdLine = cmdline
 		}
 	}
 

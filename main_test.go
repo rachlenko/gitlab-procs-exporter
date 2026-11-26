@@ -374,6 +374,29 @@ func TestServeAPIRedactsEnviron(t *testing.T) {
 	}
 }
 
+func TestServeAPIRedactsCmdline(t *testing.T) {
+	store := exporter.NewHistoryStore()
+	store.AddSample(exporter.ProcessSample{
+		Timestamp:  time.Now(),
+		PID:        4545,
+		Name:       "runner",
+		CmdLine:    "runner --token=cmd-secret-value --port 80",
+		CreateTime: 100,
+		IsActive:   true,
+	})
+	for _, target := range []string{"/api/processes", "/api/history?pid=4545"} {
+		rr := httptest.NewRecorder()
+		newHandler(store, nil).ServeHTTP(rr, httptest.NewRequestWithContext(context.Background(), "GET", target, nil))
+		body := rr.Body.String()
+		if strings.Contains(body, "cmd-secret-value") {
+			t.Errorf("%s leaked cmdline secret: %s", target, body)
+		}
+		if !strings.Contains(body, "--token=[REDACTED] --port 80") {
+			t.Errorf("%s missing redacted cmdline: %s", target, body)
+		}
+	}
+}
+
 func TestServeAPIHistoryMultiSampleRedaction(t *testing.T) {
 	store := exporter.NewHistoryStore()
 	baseTime := time.Now()

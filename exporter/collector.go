@@ -287,17 +287,46 @@ func isSensitivePair(key, val string, extraKeySubstrings []string) bool {
 	return IsSecretKey(key) || keyMatchesAny(key, extraKeySubstrings) || IsSecretValue(val)
 }
 
+// redactEnvironValue is the single per-value rule shared by scrubEnviron and
+// RedactEnviron: a sensitive pair is [REDACTED] (this arm wins, so a known
+// secret is named as one rather than reported as a length), and any other
+// over-long value is replaced WHOLE by environTruncMarker. val must already be
+// valid UTF-8 (sanitizeLabelValue).
+func redactEnvironValue(key, val string, extraKeySubstrings []string) string {
+	switch {
+	case isSensitivePair(key, val, extraKeySubstrings):
+		return "[REDACTED]"
+	case len(val) > maxEnvironValueLen:
+		return environTruncMarker(val)
+	}
+	return val
+}
+
+// capEnvironKeys returns the environ keys sorted, limited to maxEnvironVars.
+// The bool reports whether variables were omitted by that cap.
+func capEnvironKeys(environ map[string]string) ([]string, bool) {
+	keys := make([]string, 0, len(environ))
+	for k := range environ {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	if len(keys) > maxEnvironVars {
+		return keys[:maxEnvironVars], true
+	}
+	return keys, false
+}
+
 // RedactEnviron returns a copy of environ with every sensitive value replaced
-// by "[REDACTED]", applying the same rules as the gitlab_process_info environ
-// label (see isSensitivePair). Anything that leaves the process carrying an
-// environ — the JSON API in particular — must go through here.
+// by "[REDACTED]" and every over-long value replaced by environTruncMarker,
+// applying the same per-value rules and variable-count cap as the
+// gitlab_process_info environ label (see redactEnvironValue, capEnvironKeys).
+// Anything that leaves the process carrying an environ — the JSON API in
+// particular — must go through here.
 func RedactEnviron(environ map[string]string, extraKeySubstrings []string) map[string]string {
-	out := make(map[string]string, len(environ))
-	for k, v := range environ {
-		if v != "[REDACTED]" && isSensitivePair(k, v, extraKeySubstrings) {
-			v = "[REDACTED]"
-		}
-		out[k] = v
+	keys, _ := capEnvironKeys(environ)
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		out[k] = redactEnvironValue(k, sanitizeLabelValue(environ[k]), extraKeySubstrings)
 	}
 	return out
 }
@@ -345,19 +374,9 @@ func sanitizeLabelValue(v string) string {
 // It is deliberately NOT set by [REDACTED] or by per-value truncation: those
 // keep the variable present (only its value changes), so the list is complete.
 func (pc *ProcessCollector) scrubEnviron(environ map[string]string) (string, bool) {
-	// Sort keys so the gitlab_process_info "environ" label is stable across
-	// scrapes (map iteration order is otherwise non-deterministic).
-	keys := make([]string, 0, len(environ))
-	for k := range environ {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
-	truncated := false
-	if len(keys) > maxEnvironVars {
-		keys = keys[:maxEnvironVars]
-		truncated = true
-	}
+	// Keys are sorted so the gitlab_process_info "environ" label is stable
+	// across scrapes (map iteration order is otherwise non-deterministic).
+	keys, truncated := capEnvironKeys(environ)
 
 	var b strings.Builder
 	estLen := len(keys) * 32
@@ -367,18 +386,9 @@ func (pc *ProcessCollector) scrubEnviron(environ map[string]string) (string, boo
 	b.Grow(estLen)
 
 	for _, k := range keys {
-		val := sanitizeLabelValue(environ[k])
-		switch {
-		// Arm order is load-bearing: redaction must win so a known secret is
-		// named as one rather than reported as a length.
-		case isSensitivePair(k, val, pc.extraKeySubstrings):
-			val = "[REDACTED]"
-		// Being over-long is itself a secret signal in environ — see
-		// environTruncMarker for why the body is dropped here rather than
-		// truncated to a prefix, and why no fingerprint replaces it.
-		case len(val) > maxEnvironValueLen:
-			val = environTruncMarker(val)
-		}
+		// See redactEnvironValue for the arm order and why an over-long value
+		// is dropped whole rather than truncated to a prefix or fingerprinted.
+		val := redactEnvironValue(k, sanitizeLabelValue(environ[k]), pc.extraKeySubstrings)
 		kSanitized := sanitizeLabelValue(k)
 		pairLen := len(kSanitized) + 1 + len(val)
 
