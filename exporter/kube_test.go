@@ -1,10 +1,16 @@
 package exporter
 
 import (
+	"context"
+	"crypto/tls"
+	"encoding/pem"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -27,7 +33,7 @@ func TestParseCPUQuantity(t *testing.T) {
 func TestParseMemoryQuantity(t *testing.T) {
 	cases := map[string]float64{
 		"512Mi": 536870912, "1Gi": 1073741824, "128M": 128000000,
-		"1000": 1000, "2Ki": 2048, "": 0,
+		"1000": 1000, "2Ki": 2048, "": 0, "500m": 0.5,
 	}
 	for in, want := range cases {
 		got, err := ParseMemoryQuantity(in)
@@ -153,7 +159,7 @@ func TestKubeletClientPods(t *testing.T) {
 	defer ts.Close()
 
 	c := &KubeletClient{baseURL: ts.URL, token: "tok", http: ts.Client()}
-	pods, err := c.Pods()
+	pods, err := c.Pods(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,5 +182,165 @@ func TestKubeStoreReplaceGet(t *testing.T) {
 	ks.Replace([]KubePodInfo{{UID: "pod-bbb", CPURequest: 1}})
 	if _, ok := ks.Get("pod-aaa"); ok {
 		t.Error("expected pod-aaa gone after Replace")
+	}
+}
+
+func writeTemp(t *testing.T, name, content string) string {
+	t.Helper()
+	dir := t.TempDir()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestKubeletClientRereadsToken(t *testing.T) {
+	var last atomic.Value
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		last.Store(r.Header.Get("Authorization"))
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	defer ts.Close()
+
+	tokPath := writeTemp(t, "token", "one\n")
+	c := &KubeletClient{baseURL: ts.URL, tokenPath: tokPath, http: ts.Client()}
+	if _, err := c.Pods(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := last.Load(); got != "Bearer one" {
+		t.Errorf("first auth = %v, want Bearer one", got)
+	}
+	if err := os.WriteFile(tokPath, []byte("two"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Pods(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := last.Load(); got != "Bearer two" {
+		t.Errorf("rotated auth = %v, want Bearer two", got)
+	}
+}
+
+func TestNewKubeletClientTLS(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer ts.Close()
+	caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw}))
+	caPath := writeTemp(t, "ca.crt", caPEM)
+	badCA := writeTemp(t, "bad.crt", "not pem")
+	tokPath := writeTemp(t, "token", "tok")
+	orig := saTokenPath
+	saTokenPath = tokPath
+	defer func() { saTokenPath = orig }()
+
+	tlsOf := func(c *KubeletClient) *tls.Config {
+		return c.http.Transport.(*http.Transport).TLSClientConfig
+	}
+
+	c, err := NewKubeletClient(true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tlsOf(c).InsecureSkipVerify {
+		t.Error("insecure=true without CA must skip verification")
+	}
+
+	c, err = NewKubeletClient(false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tlsOf(c).InsecureSkipVerify {
+		t.Error("insecure=false must verify")
+	}
+
+	c, err = NewKubeletClient(true, caPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := tlsOf(c)
+	if cfg.InsecureSkipVerify || cfg.RootCAs == nil {
+		t.Errorf("CA file must enable verification with RootCAs: %+v", cfg)
+	}
+
+	if _, err = NewKubeletClient(true, badCA); err == nil {
+		t.Error("expected error for invalid CA PEM")
+	}
+	if _, err = NewKubeletClient(true, filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Error("expected error for missing CA file")
+	}
+}
+
+func TestParsePodListSkipsMalformedPod(t *testing.T) {
+	raw := []byte(`{"items":[
+	 {"metadata":{"uid":"good1"},"spec":{"containers":[{"resources":{"requests":{"cpu":"1","memory":"1Gi"}}}]}},
+	 {"metadata":{"uid":"bad"},"spec":{"containers":[{"resources":{"requests":{"cpu":"abc"}}}]}},
+	 {"metadata":{"uid":"good2"},"spec":{"containers":[{"resources":{"requests":{"cpu":"250m","memory":"500m"}}}]}}
+	]}`)
+	pods, err := parsePodList(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pods) != 2 || pods[0].UID != "good1" || pods[1].UID != "good2" {
+		t.Fatalf("unexpected pods: %+v", pods)
+	}
+	if pods[1].MemRequest != 0.5 {
+		t.Errorf("milli memory = %v, want 0.5", pods[1].MemRequest)
+	}
+}
+
+func TestKubeletClientPodsErrors(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("big") != "" || strings.Contains(r.Header.Get("Authorization"), "big") {
+			w.Header().Set("Content-Type", "application/json")
+			chunk := strings.Repeat("a", 1<<20)
+			for i := 0; i < 33; i++ {
+				_, _ = w.Write([]byte(chunk))
+			}
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer ts.Close()
+
+	c := &KubeletClient{baseURL: ts.URL, token: "tok", http: ts.Client()}
+	if _, err := c.Pods(context.Background()); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Errorf("expected 401 error, got %v", err)
+	}
+	c.token = "big"
+	if _, err := c.Pods(context.Background()); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Errorf("expected oversize error, got %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.Pods(ctx); err == nil || !errors.Is(err, context.Canceled) {
+		t.Errorf("expected wrapped context.Canceled, got %v", err)
+	}
+	c.tokenPath = filepath.Join(t.TempDir(), "missing")
+	if _, err := c.Pods(context.Background()); err == nil {
+		t.Error("expected error when token file missing")
+	}
+}
+
+func TestKubeStoreStaleAfterFailures(t *testing.T) {
+	ks := NewKubeStore()
+	ks.Replace([]KubePodInfo{{UID: "pod-a", CPURequest: 1}})
+	for i := 1; i < kubeStaleAfterFailures; i++ {
+		if ks.RecordFailure() {
+			t.Fatalf("dropped too early at failure %d", i)
+		}
+		if _, ok := ks.Get("pod-a"); !ok {
+			t.Fatalf("snapshot lost at failure %d", i)
+		}
+	}
+	if !ks.RecordFailure() {
+		t.Error("expected snapshot dropped at threshold")
+	}
+	if _, ok := ks.Get("pod-a"); ok {
+		t.Error("stale pod still served")
+	}
+	// A success resets the streak.
+	ks.Replace([]KubePodInfo{{UID: "pod-b"}})
+	if ks.RecordFailure() {
+		t.Error("streak must reset after Replace")
 	}
 }

@@ -945,8 +945,15 @@ kubectl -n monitoring rollout restart ds/gitlab-procs-exporter
 ### TLS
 
 The node-local kubelet uses a self-signed serving certificate, so TLS
-verification is **skipped by default**. Set `--kubelet-insecure=false` only if
-your kubelet presents a CA-trusted certificate.
+verification is **skipped by default** (a warning is logged at startup). Pass
+`--kubelet-ca-file=/path/ca.crt` to verify against a CA bundle (this enables
+verification regardless of `--kubelet-insecure`), or set
+`--kubelet-insecure=false` to verify against the system roots.
+
+The service account token is re-read on every poll, so projected (rotating)
+tokens keep working. After 3 consecutive failed polls the `kuber_*` snapshot is
+dropped instead of serving stale data. A pod with a malformed resource quantity
+is skipped and logged without affecting other pods.
 
 ### Security / SSRF caveat
 

@@ -78,6 +78,7 @@ type cliOptions struct {
 	serviceName     string
 	serviceUser     string
 	kubeletInsecure bool
+	kubeletCAFile   string
 	configPath      string
 }
 
@@ -127,6 +128,8 @@ func parseFlags(fs *flag.FlagSet, args []string, goos string) (*cliOptions, erro
 		"User the service runs as (root on Linux, LocalSystem on Windows)")
 	fs.BoolVar(&opts.kubeletInsecure, "kubelet-insecure", true,
 		"Skip TLS verification when querying the node-local kubelet (in-cluster only)")
+	fs.StringVar(&opts.kubeletCAFile, "kubelet-ca-file", "",
+		"PEM CA bundle used to verify the kubelet serving certificate; when set, TLS is verified regardless of --kubelet-insecure (in-cluster only)")
 	fs.StringVar(&opts.configPath, "config", "",
 		"Path to a YAML config file with extra environ redaction rules and per-label size limits (max_label_bytes); an unreadable file or an invalid entry aborts startup (also baked into the service definition when deployed)")
 
@@ -329,7 +332,10 @@ func run(ctx context.Context, opts *cliOptions) error {
 	// When running inside Kubernetes, also export per-job pod resource requests.
 	if inCluster {
 		kubeStore := exporter.NewKubeStore()
-		client, err := exporter.NewKubeletClient(opts.kubeletInsecure)
+		if opts.kubeletInsecure && opts.kubeletCAFile == "" {
+			log.Printf("kube: WARNING: kubelet TLS verification is disabled (--kubelet-insecure=true); set --kubelet-ca-file or --kubelet-insecure=false to verify")
+		}
+		client, err := exporter.NewKubeletClient(opts.kubeletInsecure, opts.kubeletCAFile)
 		if err != nil {
 			log.Printf("kube: disabled (kubelet client init failed: %v)", err)
 		} else {
@@ -565,9 +571,12 @@ func startKubeScraper(ctx context.Context, kubeStore *exporter.KubeStore, client
 	defer ticker.Stop()
 
 	update := func() {
-		pods, err := client.Pods()
+		pods, err := client.Pods(ctx)
 		if err != nil {
 			log.Printf("kube: scrape error: %v", err)
+			if kubeStore.RecordFailure() {
+				log.Printf("kube: snapshot dropped after repeated failures")
+			}
 			return
 		}
 		kubeStore.Replace(pods)

@@ -129,11 +129,11 @@ snapshot; `Pods()` uses `context.Background()` and unbounded `ReadAll`; milli `m
 **Files:**
 - Modify: `exporter/kube.go`, `exporter/kube_test.go` (create if absent, one per impl file), `main.go`, `README.md`
 
-- [ ] 1. Re-read the token file on each `Pods()` call (or on 401, with a short TTL). Test with a temp token file rewritten between calls (deferred cleanup).
-- [ ] 2. Add `--kubelet-ca-file`; build `tls.Config` with `RootCAs` when set or when insecure=false (D2). Log a single startup warning when insecure is active. Tests for both flag values on `NewKubeletClient` (inspect the transport config).
-- [ ] 3. Support the `m` (milli) suffix for memory quantities. Skip and log a malformed pod instead of aborting the whole list. Tests incl. one bad pod among good ones.
-- [ ] 4. Pass the scraper context into `Pods()`, wrap errors with `%w`, cap the body with `io.LimitReader` (e.g. 32 MiB). After N consecutive failures mark the store stale so stale `kuber_*` series are dropped rather than served forever (test with a fake server returning 401).
-- [ ] 5. Run: `go test -race ./exporter/ . && make lint`.
+- [x] 1. Re-read the token file on each `Pods()` call (or on 401, with a short TTL). Test with a temp token file rewritten between calls (deferred cleanup).
+- [x] 2. Add `--kubelet-ca-file`; build `tls.Config` with `RootCAs` when set or when insecure=false (D2). Log a single startup warning when insecure is active. Tests for both flag values on `NewKubeletClient` (inspect the transport config).
+- [x] 3. Support the `m` (milli) suffix for memory quantities. Skip and log a malformed pod instead of aborting the whole list. Tests incl. one bad pod among good ones.
+- [x] 4. Pass the scraper context into `Pods()`, wrap errors with `%w`, cap the body with `io.LimitReader` (e.g. 32 MiB). After N consecutive failures mark the store stale so stale `kuber_*` series are dropped rather than served forever (test with a fake server returning 401).
+- [x] 5. Run: `go test -race ./exporter/ . && make lint`.
 
 ### Task 8: jobreport / jobreport-web hardening (HIGH/MEDIUM)
 
