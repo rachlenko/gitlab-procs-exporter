@@ -185,11 +185,11 @@ System32; interval default mismatch (10s binary vs 1m deploy).
 **Files:**
 - Modify/Create tests: `internal/jobreport/*_test.go`, `cmd/jobreport/main_test.go`, `cmd/jobreport-web/*_test.go`, `main_test.go`
 
-- [ ] 1. `internal/jobreport`: `httptest` servers for Prometheus and the log URL; golden tests for `report`, `renderRows`, `stepFor`, `runURL`, `printJobSection`, `Duration`, `fetchLog`, and `Main`/`run` exit codes.
-- [ ] 2. `cmd/jobreport-web`: tests for `serve`/`Handler`, `logRequests`, `statusRecorder`, `selfPath`, `envOr`, and `handlePrometheusDelete` (<47% today).
-- [ ] 3. `cmd/jobreport`: a smoke test that `main` delegates and returns the engine exit code (refactor to `run() int` if needed).
-- [ ] 4. `exporter/config.go`: cover the non-overridden branch of `labelByteLimit`.
-- [ ] 5. Add a `-race` concurrent test for `HistoryStore` + `Collect` if not covered in Task 6. Run `go test -race -cover ./...`; targets: exporter >= 90%, main >= 75%, internal/jobreport >= 80%, cmd/jobreport-web >= 80%.
+- [x] 1. `internal/jobreport`: `httptest` servers for Prometheus and the log URL; golden tests for `report`, `renderRows`, `stepFor`, `runURL`, `printJobSection`, `Duration`, `fetchLog`, and `Main`/`run` exit codes.
+- [x] 2. `cmd/jobreport-web`: tests for `serve`/`Handler`, `logRequests`, `statusRecorder`, `selfPath`, `envOr`, and `handlePrometheusDelete` (<47% today).
+- [x] 3. `cmd/jobreport`: a smoke test that `main` delegates and returns the engine exit code (refactor to `run() int` if needed).
+- [x] 4. `exporter/config.go`: cover the non-overridden branch of `labelByteLimit`.
+- [x] 5. Add a `-race` concurrent test for `HistoryStore` + `Collect` if not covered in Task 6 (already covered by TestCollectConcurrentWithStoreWrites). Run `go test -race -cover ./...`; targets: exporter >= 90%, main >= 75%, internal/jobreport >= 80%, cmd/jobreport-web >= 80%.
 
 ### Task 12: Scrape-path efficiency and SelfIO observability (LOW/MEDIUM)
 

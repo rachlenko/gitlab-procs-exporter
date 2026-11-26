@@ -1055,3 +1055,62 @@ func TestRefreshIfExecdUpdatesStaleEntry(t *testing.T) {
 		t.Errorf("entry not refreshed: cmdline=%q name=%q", entry.cmdline, entry.name)
 	}
 }
+
+func TestVersionPrefersInjectedRevision(t *testing.T) {
+	old := revision
+	defer func() { revision = old }()
+	revision = "v1.2.3"
+	if got := version(); got != "v1.2.3" {
+		t.Errorf("version() = %q, want v1.2.3", got)
+	}
+	revision = "dev"
+	if got := version(); got == "" {
+		t.Error("version() must never be empty")
+	}
+}
+
+func TestServeDashboardAndStaticNotFound(t *testing.T) {
+	rec := httptest.NewRecorder()
+	serveDashboard(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/nope", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("dashboard unknown path = %d, want 404", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	serveStatic(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/static/none.js", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("static unknown asset = %d, want 404", rec.Code)
+	}
+}
+
+func TestRunListenFailureReturnsError(t *testing.T) {
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	opts := &cliOptions{listenAddress: ln.Addr().String(), scrapeInterval: time.Second}
+	err = run(context.Background(), opts)
+	if err == nil || !strings.Contains(err.Error(), "listen") {
+		t.Fatalf("expected listen error, got %v", err)
+	}
+}
+
+func TestRunInfoAction(t *testing.T) {
+	var buf strings.Builder
+	if code := runInfoAction(&buf, actionVersion); code != 0 || strings.TrimSpace(buf.String()) != version() {
+		t.Errorf("version action: code=%d out=%q", code, buf.String())
+	}
+	buf.Reset()
+	code := runInfoAction(&buf, actionCheckDeps)
+	if buf.Len() == 0 {
+		t.Error("check-deps action printed nothing")
+	}
+	if code != 0 && code != 1 {
+		t.Errorf("check-deps exit = %d, want 0 or 1", code)
+	}
+	if code := runInfoAction(&buf, actionRun); code != 0 {
+		t.Errorf("non-info action exit = %d, want 0", code)
+	}
+}

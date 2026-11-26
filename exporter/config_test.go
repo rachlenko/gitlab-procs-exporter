@@ -2,6 +2,7 @@ package exporter
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -354,5 +355,31 @@ func TestMergedMaxLabelBytesLeavesContractUntouched(t *testing.T) {
 	}
 	if got := MaxLabelBytes["name"]; got != want {
 		t.Errorf("mergedMaxLabelBytes mutated the package contract: name is %d, want %d", got, want)
+	}
+}
+
+func TestLabelByteLimitBranches(t *testing.T) {
+	cases := []struct {
+		name   string
+		in     interface{}
+		want   int
+		wantOK bool
+	}{
+		{"int", 7, 7, true},
+		{"int64 in range", int64(9), 9, true},
+		{"int64 over max clamps", int64(math.MaxInt64), math.MaxInt, true},
+		{"uint64 in range", uint64(11), 11, true},
+		{"uint64 over max clamps", uint64(math.MaxUint64), math.MaxInt, true},
+		{"string rejected", "12", 0, false},
+		{"float rejected", 1.5, 0, false},
+		{"nil rejected", nil, 0, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := labelByteLimit(c.in)
+			if ok != c.wantOK || got != c.want {
+				t.Errorf("labelByteLimit(%v) = %d,%v want %d,%v", c.in, got, ok, c.want, c.wantOK)
+			}
+		})
 	}
 }

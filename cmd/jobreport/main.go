@@ -6,4 +6,7 @@ import (
 	"github.com/rachlenko/gitlab-procs-exporter/internal/jobreport"
 )
 
-func main() { os.Exit(jobreport.Main(os.Args[1:])) }
+// run delegates to the shared engine and returns its exit code.
+func run(argv []string) int { return jobreport.Main(argv) }
+
+func main() { os.Exit(run(os.Args[1:])) }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -202,6 +203,22 @@ func resolveAction(goos string, opts *cliOptions) actionType {
 	return actionRun
 }
 
+// runInfoAction runs the side-effect-free actions (version, dependency check)
+// and returns the process exit code.
+func runInfoAction(w io.Writer, a actionType) int {
+	switch a {
+	case actionVersion:
+		_, _ = fmt.Fprintln(w, version())
+	case actionCheckDeps:
+		results := deploy.CheckDependencies()
+		deploy.PrintResults(w, results)
+		if !deploy.AllPassed(results) {
+			return 1
+		}
+	}
+	return 0
+}
+
 func main() {
 	opts, err := parseFlags(flag.CommandLine, os.Args[1:], runtime.GOOS)
 	if err != nil {
@@ -209,14 +226,9 @@ func main() {
 	}
 
 	switch resolveAction(runtime.GOOS, opts) {
-	case actionVersion:
-		fmt.Println(version())
-		return
-	case actionCheckDeps:
-		results := deploy.CheckDependencies()
-		deploy.PrintResults(os.Stdout, results)
-		if !deploy.AllPassed(results) {
-			os.Exit(1)
+	case actionVersion, actionCheckDeps:
+		if code := runInfoAction(os.Stdout, resolveAction(runtime.GOOS, opts)); code != 0 {
+			os.Exit(code)
 		}
 		return
 	case actionDeployWindows:

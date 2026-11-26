@@ -134,3 +134,45 @@ func TestFetchLogRejectsOversizedBody(t *testing.T) {
 		t.Fatalf("want oversize error, got %v", err)
 	}
 }
+
+func TestJobInfoDuration(t *testing.T) {
+	if got := (JobInfo{StartEpoch: 10, EndEpoch: 25}).Duration(); got != 15 {
+		t.Errorf("Duration = %d, want 15", got)
+	}
+	if got := (JobInfo{StartEpoch: 25, EndEpoch: 10}).Duration(); got != 0 {
+		t.Errorf("reversed Duration = %d, want 0", got)
+	}
+}
+
+func TestFetchLogHTTP(t *testing.T) {
+	statuses := map[string]int{"/ok": 200, "/forbidden": 403, "/missing": 404}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(statuses[r.URL.Path])
+		_, _ = w.Write([]byte("log-body"))
+	}))
+	defer srv.Close()
+
+	b, err := fetchLog(srv.URL + "/ok")
+	if err != nil || string(b) != "log-body" {
+		t.Fatalf("ok: got %q, %v", b, err)
+	}
+	if _, err := fetchLog(srv.URL + "/forbidden"); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Errorf("forbidden: got %v, want 403 error", err)
+	}
+	if _, err := fetchLog(srv.URL + "/missing"); err == nil || !strings.Contains(err.Error(), "404") {
+		t.Errorf("missing: got %v, want 404 error", err)
+	}
+	if _, err := fetchLog("http://127.0.0.1:1/x"); err == nil {
+		t.Error("unreachable: want error")
+	}
+	if _, err := fetchLog("http://bad host/"); err == nil {
+		t.Error("invalid URL: want error")
+	}
+}
+
+func TestFetchLogLocal(t *testing.T) {
+	b, err := fetchLog("file://testdata/job.log")
+	if err != nil || len(b) == 0 {
+		t.Fatalf("file:// read: %d bytes, %v", len(b), err)
+	}
+}
