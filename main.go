@@ -25,8 +25,18 @@ import (
 	"github.com/shirou/gopsutil/v3/process"
 )
 
-//go:embed dashboard/index.html
+//go:embed dashboard/index.html dashboard/app.js dashboard/vendor/chart.umd.js
 var dashboardHTML embed.FS
+
+// dashboardCSP confines the dashboard to same-origin assets: no external hosts,
+// no inline script. Inline styles are still allowed by the dashboard CSS.
+const dashboardCSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
+
+// staticAssets maps URL paths under /static/ to embedded files and content types.
+var staticAssets = map[string]struct{ file, contentType string }{
+	"/static/app.js":              {"dashboard/app.js", "text/javascript; charset=utf-8"},
+	"/static/vendor/chart.umd.js": {"dashboard/vendor/chart.umd.js", "text/javascript; charset=utf-8"},
+}
 
 func init() {
 	process.EnableBootTimeCache(true)
@@ -314,6 +324,7 @@ func version() string {
 func newHandler(store *exporter.HistoryStore, redactKeySubstrings []string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", serveDashboard)
+	mux.HandleFunc("/static/", serveStatic)
 	mux.Handle("/metrics", promhttp.Handler())
 	mux.HandleFunc("/api/processes", func(w http.ResponseWriter, r *http.Request) {
 		serveAPIProcesses(w, r, store, redactKeySubstrings)
@@ -346,8 +357,26 @@ func serveDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", dashboardCSP)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(htmlBytes)
+}
+
+// serveStatic serves the embedded dashboard script and vendored Chart.js.
+func serveStatic(w http.ResponseWriter, r *http.Request) {
+	asset, ok := staticAssets[r.URL.Path]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	data, err := dashboardHTML.ReadFile(asset.file)
+	if err != nil {
+		http.Error(w, "asset not found", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", asset.contentType)
+	w.Header().Set("Content-Security-Policy", dashboardCSP)
+	_, _ = w.Write(data)
 }
 
 func serveAPIProcesses(w http.ResponseWriter, r *http.Request, store *exporter.HistoryStore, redactKeySubstrings []string) {

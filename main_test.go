@@ -730,10 +730,56 @@ func TestDashboardHasNoUnescapedProcessName(t *testing.T) {
 	serveDashboard(rr, httptest.NewRequestWithContext(context.Background(), "GET", "/", nil))
 
 	// Assert
-	body := rr.Body.String()
+	js, err := dashboardHTML.ReadFile("dashboard/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := rr.Body.String() + string(js)
 	for _, bad := range []string{"${p.name}", "title=\"${p."} {
 		if strings.Contains(body, bad) {
 			t.Errorf("dashboard interpolates untrusted value into HTML: %q", bad)
 		}
+	}
+}
+
+func TestDashboardIsAirGapped(t *testing.T) {
+	// Arrange
+	h := newHandler(exporter.NewHistoryStore(), nil)
+	rr := httptest.NewRecorder()
+
+	// Act
+	h.ServeHTTP(rr, httptest.NewRequestWithContext(context.Background(), "GET", "/", nil))
+
+	// Assert
+	body := rr.Body.String()
+	for _, ext := range []string{"http://", "https://", "googleapis", "jsdelivr"} {
+		if strings.Contains(body, ext) {
+			t.Errorf("dashboard references external host %q", ext)
+		}
+	}
+	if csp := rr.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'self'") {
+		t.Errorf("missing CSP, got %q", csp)
+	}
+}
+
+func TestStaticAssetsServed(t *testing.T) {
+	h := newHandler(exporter.NewHistoryStore(), nil)
+	for _, path := range []string{"/static/app.js", "/static/vendor/chart.umd.js"} {
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, httptest.NewRequestWithContext(context.Background(), "GET", path, nil))
+		if rr.Code != http.StatusOK {
+			t.Errorf("%s: status %d", path, rr.Code)
+		}
+		if ct := rr.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/javascript") {
+			t.Errorf("%s: content type %q", path, ct)
+		}
+		if rr.Body.Len() == 0 {
+			t.Errorf("%s: empty body", path)
+		}
+	}
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequestWithContext(context.Background(), "GET", "/static/../main.go", nil))
+	if rr.Code == http.StatusOK {
+		t.Error("unexpected 200 for unknown static path")
 	}
 }

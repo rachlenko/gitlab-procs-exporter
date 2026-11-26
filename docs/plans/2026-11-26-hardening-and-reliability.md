@@ -56,10 +56,10 @@ on CI hosts.
 - Create: `dashboard/vendor/` (pinned chart.js, with version noted in a comment/README)
 - Modify: `dashboard/index.html`, `main.go`, `main_test.go`, `README.md`
 
-- [ ] 1. Download a PINNED chart.js release into `dashboard/vendor/` and serve it through the existing `go:embed`. Remove the unpinned `cdn.jsdelivr.net` reference. Replace Google Fonts with a system font stack.
-- [ ] 2. Add `Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:` to the dashboard route.
-- [ ] 3. Test that `/` references no external host and that the vendored asset is served with a JS content type.
-- [ ] 4. Document in README that the dashboard works air-gapped. Run: `go test -race ./... && make build`.
+- [x] 1. Download a PINNED chart.js release into `dashboard/vendor/` and serve it through the existing `go:embed`. Remove the unpinned `cdn.jsdelivr.net` reference. Replace Google Fonts with a system font stack.
+- [x] 2. Add `Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:` to the dashboard route.
+- [x] 3. Test that `/` references no external host and that the vendored asset is served with a JS content type.
+- [x] 4. Document in README that the dashboard works air-gapped. Run: `go test -race ./... && make build`.
 
 ### Task 3: Redact secrets in cmdline and long environ values on the JSON APIs (HIGH/MEDIUM)
 

@@ -49,7 +49,7 @@ sudo dpkg -i gitlab-procs-exporter_<ver>_linux_amd64.deb
 # (dpkg -i needs a local file, not a URL; `sudo apt-get install -y ./<file>.deb` also works and resolves deps)
 gitlab-procs-exporter --version
 ```
-The dashboard SPA is embedded in the binary, so no extra assets are needed.
+The dashboard SPA is embedded in the binary, so no extra assets are needed. Chart.js (pinned v4.4.7) is vendored and fonts use a system stack, so the dashboard works fully air-gapped; it is served with a `Content-Security-Policy` that allows same-origin assets only.
 
 ### Local Compilation
 ```bash
