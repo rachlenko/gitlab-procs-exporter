@@ -57,6 +57,7 @@ a newer tag is cut. From a checkout, `go install ./cmd/jobreport-web` always wor
 | Flag     | Env var               | Default                       | Meaning                                            |
 |----------|-----------------------|-------------------------------|----------------------------------------------------|
 | `-addr`  | `JOBREPORT_WEB_ADDR`  | `127.0.0.1:8088`              | HTTP listen address (loopback by default).         |
+| `-allowed-hosts` | `JOBREPORT_WEB_ALLOWED_HOSTS` | (none) | Extra Host names accepted when serving on a non-loopback address (comma-separated). |
 | `-store` | `JOBREPORT_WEB_STORE` | `./jobreport-web-urls.json`   | Path to the Prometheus URL store (JSON) file.      |
 
 The Prometheus URLs you add through the **Add URL** button are persisted to the

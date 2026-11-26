@@ -21,9 +21,10 @@ type Server struct {
 	storeMu   sync.Mutex      // serializes store mutations (read-modify-write in Add)
 	debug     bool            // when true, emit verbose [debug] logging
 
-	listenHost string                                                 // host part of the configured listen address (extra allowed Host name)
-	sem        chan struct{}                                          // limits concurrent report child processes
-	run        func(self, prom, jobID, window string) (string, error) // report runner (runReport unless stubbed in tests)
+	allowedHosts []string                                               // extra allowed Host names (from -allowed-hosts)
+	listenHost   string                                                 // host part of the configured listen address (extra allowed Host name)
+	sem          chan struct{}                                          // limits concurrent report child processes
+	run          func(self, prom, jobID, window string) (string, error) // report runner (runReport unless stubbed in tests)
 }
 
 const (
@@ -68,7 +69,10 @@ func (s *Server) hostAllowed(hostport string) bool {
 	if h == "localhost" || net.ParseIP(h) != nil {
 		return true
 	}
-	return s.listenHost != "" && h == strings.ToLower(s.listenHost)
+	if s.listenHost != "" && h == strings.ToLower(s.listenHost) {
+		return true
+	}
+	return slices.Contains(s.allowedHosts, h)
 }
 
 // crossSite reports whether a state-changing request originates from another

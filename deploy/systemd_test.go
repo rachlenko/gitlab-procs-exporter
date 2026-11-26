@@ -462,3 +462,10 @@ func TestAbsConfigPath(t *testing.T) {
 		t.Errorf("abs: %q", got)
 	}
 }
+
+func TestInstallServiceRejectsNothingForRelativeConfigResolution(t *testing.T) {
+	got, err := absConfigPath("rel.yaml")
+	if err != nil || !filepath.IsAbs(got) {
+		t.Fatalf("absConfigPath(rel.yaml) = %q, %v; want absolute path", got, err)
+	}
+}

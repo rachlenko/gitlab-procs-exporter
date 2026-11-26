@@ -207,6 +207,11 @@ func InstallService(w io.Writer, cfg ServiceConfig) error {
 	if goos != "linux" {
 		return fmt.Errorf("systemd deployment is only supported on Linux (this host is %s)", goos)
 	}
+	absConfig, err := absConfigPath(cfg.ConfigPath)
+	if err != nil {
+		return err
+	}
+	cfg.ConfigPath = absConfig
 	if err := cfg.validate(); err != nil {
 		return err
 	}

@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/rachlenko/gitlab-procs-exporter/internal/jobreport"
@@ -47,12 +48,19 @@ func serve(argv []string) error {
 		"path to the Prometheus URL store JSON file (env JOBREPORT_WEB_STORE)")
 	debug := fs.Bool("debug", os.Getenv("JOBREPORT_WEB_DEBUG") != "",
 		"verbose debug logging: response sizes, remote addrs, report output sizes (env JOBREPORT_WEB_DEBUG)")
+	allowed := fs.String("allowed-hosts", os.Getenv("JOBREPORT_WEB_ALLOWED_HOSTS"),
+		"comma-separated extra Host names accepted by the DNS-rebinding guard (env JOBREPORT_WEB_ALLOWED_HOSTS)")
 	if err := fs.Parse(argv); err != nil {
 		return err
 	}
 
 	srv := NewServer(*store, selfPath())
 	srv.debug = *debug
+	for _, h := range strings.Split(*allowed, ",") {
+		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
+			srv.allowedHosts = append(srv.allowedHosts, h)
+		}
+	}
 	if h, _, err := net.SplitHostPort(*addr); err == nil {
 		srv.listenHost = h
 	}

@@ -372,3 +372,13 @@ func TestHandlePrometheus_OversizedBody(t *testing.T) {
 		t.Errorf("want form error, got %q", rec.Body.String())
 	}
 }
+
+func TestHostAllowedExtraHosts(t *testing.T) {
+	s := &Server{allowedHosts: []string{"buildhost"}}
+	if !s.hostAllowed("buildhost:8088") {
+		t.Error("buildhost should be allowed via allowedHosts")
+	}
+	if s.hostAllowed("evil.example:8088") {
+		t.Error("evil.example must stay rejected")
+	}
+}

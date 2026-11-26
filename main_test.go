@@ -1238,10 +1238,10 @@ func TestMetricsHandlerKeepsPromhttpInstrumentation(t *testing.T) {
 
 	// Act: two scrapes so the request counter is populated
 	for i := 0; i < 2; i++ {
-		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/metrics", nil))
 	}
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/metrics", nil))
 
 	// Assert
 	if !strings.Contains(rec.Body.String(), "promhttp_metric_handler_requests_total") {
