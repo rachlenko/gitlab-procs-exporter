@@ -143,14 +143,23 @@ func (hs *HistoryStore) GetActiveProcesses() []ProcessSample {
 	return active
 }
 
+// MaxQueryTimelines caps how many process timelines a single QueryHistory call
+// returns, bounding response size and copy cost on busy hosts. Matches beyond
+// the cap are dropped (map iteration order, so the surviving set is arbitrary).
+const MaxQueryTimelines = 500
+
 // QueryHistory returns the historical samples (up to 10 minutes) for a given query (PID or Name).
 func (hs *HistoryStore) QueryHistory(queryType string, value string) map[string][]ProcessSample {
 	hs.mu.RLock()
 	defer hs.mu.RUnlock()
 
 	result := make(map[string][]ProcessSample)
+	needle := strings.ToLower(value)
 
 	for key, samples := range hs.processes {
+		if len(result) >= MaxQueryTimelines {
+			break
+		}
 		if len(samples) == 0 {
 			continue
 		}
@@ -159,7 +168,7 @@ func (hs *HistoryStore) QueryHistory(queryType string, value string) map[string]
 		match := false
 		if queryType == "pid" && strconv.Itoa(int(latest.PID)) == value {
 			match = true
-		} else if queryType == "name" && stringsContainsIgnoreCase(latest.Name, value) {
+		} else if queryType == "name" && containsFoldASCII(latest.Name, needle) {
 			match = true
 		}
 
@@ -175,9 +184,32 @@ func (hs *HistoryStore) QueryHistory(queryType string, value string) map[string]
 	return result
 }
 
-// Helper to check substring case-insensitively
-func stringsContainsIgnoreCase(s, substr string) bool {
-	return strings.Contains(strings.ToLower(s), strings.ToLower(substr))
+// containsFoldASCII reports whether s contains lowerNeedle (already lowercased)
+// case-insensitively. Pure-ASCII names take an allocation-free path; anything
+// else falls back to strings.ToLower so Unicode folding is unchanged.
+func containsFoldASCII(s, lowerNeedle string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return strings.Contains(strings.ToLower(s), lowerNeedle)
+		}
+	}
+	n := len(lowerNeedle)
+	for i := 0; i+n <= len(s); i++ {
+		j := 0
+		for ; j < n; j++ {
+			c := s[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != lowerNeedle[j] {
+				break
+			}
+		}
+		if j == n {
+			return true
+		}
+	}
+	return false
 }
 
 // Internal pruning for a single process key

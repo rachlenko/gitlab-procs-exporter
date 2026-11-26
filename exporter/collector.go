@@ -446,7 +446,27 @@ func (pc *ProcessCollector) Describe(ch chan<- *prometheus.Desc) {
 func (pc *ProcessCollector) Collect(ch chan<- prometheus.Metric) {
 	processes := pc.store.GetActiveProcesses()
 
+	// Metrics are built under labelMu but sent after it is released: a slow
+	// consumer of ch must not block other Collect calls or label-cache users.
+	out := pc.buildMetrics(processes)
+	for _, m := range out {
+		ch <- m
+	}
+
+	// Emitted last so this collector's own cuts this scrape are already counted.
+	// KubeCollector shares this counter but gathers independently, so an
+	// in-cluster job_name cut can land after this snapshot and show up one scrape
+	// late. The counter is a yes/no signal, not a per-scrape total.
+	pc.truncations.Collect(ch)
+}
+
+// buildMetrics refreshes the label cache and returns the per-process metrics.
+// It holds labelMu only for its own duration and never touches a channel.
+func (pc *ProcessCollector) buildMetrics(processes []ProcessSample) []prometheus.Metric {
 	pc.labelMu.Lock()
+	defer pc.labelMu.Unlock()
+
+	out := make([]prometheus.Metric, 0, len(processes)*12)
 	if pc.cachedProcessLabels == nil {
 		pc.cachedProcessLabels = make(map[string]*cachedProcessLabels)
 	}
@@ -499,20 +519,20 @@ func (pc *ProcessCollector) Collect(ch chan<- prometheus.Metric) {
 		}
 
 		// Emit core stats
-		ch <- prometheus.MustNewConstMetric(pc.cpuDesc, prometheus.CounterValue, p.CPUSeconds, cached.labels...)
-		ch <- prometheus.MustNewConstMetric(pc.rssDesc, prometheus.GaugeValue, float64(p.MemoryRSS), cached.labels...)
-		ch <- prometheus.MustNewConstMetric(pc.vmsDesc, prometheus.GaugeValue, float64(p.MemoryVMS), cached.labels...)
-		ch <- prometheus.MustNewConstMetric(pc.ioReadDesc, prometheus.CounterValue, float64(p.IORead), cached.labels...)
-		ch <- prometheus.MustNewConstMetric(pc.ioWriteDesc, prometheus.CounterValue, float64(p.IOWrite), cached.labels...)
-		ch <- prometheus.MustNewConstMetric(pc.ioReadSelfDesc, prometheus.CounterValue, float64(p.IOReadSelf), cached.labels...)
-		ch <- prometheus.MustNewConstMetric(pc.ioWriteSelfDesc, prometheus.CounterValue, float64(p.IOWriteSelf), cached.labels...)
-		ch <- prometheus.MustNewConstMetric(pc.ioReadSyscallsDesc, prometheus.CounterValue, float64(p.IOReadSyscalls), cached.labels...)
-		ch <- prometheus.MustNewConstMetric(pc.ioWriteSyscallsDesc, prometheus.CounterValue, float64(p.IOWriteSyscalls), cached.labels...)
-		ch <- prometheus.MustNewConstMetric(pc.ioReadSyscallsSelfDesc, prometheus.CounterValue, float64(p.IOReadSyscallsSelf), cached.labels...)
-		ch <- prometheus.MustNewConstMetric(pc.ioWriteSyscallsSelfDesc, prometheus.CounterValue, float64(p.IOWriteSyscallsSelf), cached.labels...)
+		out = append(out, prometheus.MustNewConstMetric(pc.cpuDesc, prometheus.CounterValue, p.CPUSeconds, cached.labels...))
+		out = append(out, prometheus.MustNewConstMetric(pc.rssDesc, prometheus.GaugeValue, float64(p.MemoryRSS), cached.labels...))
+		out = append(out, prometheus.MustNewConstMetric(pc.vmsDesc, prometheus.GaugeValue, float64(p.MemoryVMS), cached.labels...))
+		out = append(out, prometheus.MustNewConstMetric(pc.ioReadDesc, prometheus.CounterValue, float64(p.IORead), cached.labels...))
+		out = append(out, prometheus.MustNewConstMetric(pc.ioWriteDesc, prometheus.CounterValue, float64(p.IOWrite), cached.labels...))
+		out = append(out, prometheus.MustNewConstMetric(pc.ioReadSelfDesc, prometheus.CounterValue, float64(p.IOReadSelf), cached.labels...))
+		out = append(out, prometheus.MustNewConstMetric(pc.ioWriteSelfDesc, prometheus.CounterValue, float64(p.IOWriteSelf), cached.labels...))
+		out = append(out, prometheus.MustNewConstMetric(pc.ioReadSyscallsDesc, prometheus.CounterValue, float64(p.IOReadSyscalls), cached.labels...))
+		out = append(out, prometheus.MustNewConstMetric(pc.ioWriteSyscallsDesc, prometheus.CounterValue, float64(p.IOWriteSyscalls), cached.labels...))
+		out = append(out, prometheus.MustNewConstMetric(pc.ioReadSyscallsSelfDesc, prometheus.CounterValue, float64(p.IOReadSyscallsSelf), cached.labels...))
+		out = append(out, prometheus.MustNewConstMetric(pc.ioWriteSyscallsSelfDesc, prometheus.CounterValue, float64(p.IOWriteSyscallsSelf), cached.labels...))
 
 		// Emit metadata info metric (environ scrubbed for secrets and bounded)
-		ch <- prometheus.MustNewConstMetric(pc.infoDesc, prometheus.GaugeValue, 1.0, cached.infoLabels...)
+		out = append(out, prometheus.MustNewConstMetric(pc.infoDesc, prometheus.GaugeValue, 1.0, cached.infoLabels...))
 	}
 
 	deleted := 0
@@ -526,13 +546,7 @@ func (pc *ProcessCollector) Collect(ch chan<- prometheus.Metric) {
 	if deleted > 0 && len(pc.cachedProcessLabels)*2 < initialCount {
 		pc.cachedProcessLabels = compactMap(pc.cachedProcessLabels)
 	}
-	pc.labelMu.Unlock()
-
-	// Emitted last so this collector's own cuts this scrape are already counted.
-	// KubeCollector shares this counter but gathers independently, so an
-	// in-cluster job_name cut can land after this snapshot and show up one scrape
-	// late. The counter is a yes/no signal, not a per-scrape total.
-	pc.truncations.Collect(ch)
+	return out
 }
 
 // IsSecretKey checks if the key name suggests it holds sensitive credentials.

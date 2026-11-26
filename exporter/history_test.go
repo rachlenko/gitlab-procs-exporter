@@ -531,3 +531,39 @@ func TestAddSamplePIDReuseClosesPreviousSeries(t *testing.T) {
 		t.Errorf("expected exactly one active key for PID 7, got %d", active)
 	}
 }
+
+func BenchmarkQueryHistoryByName(b *testing.B) {
+	hs := NewHistoryStore()
+	now := time.Now()
+	for i := 0; i < 2000; i++ {
+		hs.AddSample(ProcessSample{
+			Timestamp: now, PID: int32(i + 1), CreateTime: int64(i + 1),
+			Name: fmt.Sprintf("Worker-Process-%d", i), IsActive: true,
+		})
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = hs.QueryHistory("name", "NOMATCH")
+	}
+}
+
+func TestQueryHistoryCapsTimelines(t *testing.T) {
+	hs := NewHistoryStore()
+	now := time.Now()
+	total := MaxQueryTimelines + 25
+	for i := 0; i < total; i++ {
+		hs.AddSample(ProcessSample{Timestamp: now, PID: int32(i + 1), CreateTime: int64(i + 1), Name: "worker", IsActive: true})
+	}
+	if got := len(hs.QueryHistory("name", "worker")); got != MaxQueryTimelines {
+		t.Fatalf("expected %d timelines, got %d", MaxQueryTimelines, got)
+	}
+}
+
+func TestQueryHistoryNameCaseInsensitive(t *testing.T) {
+	hs := NewHistoryStore()
+	hs.AddSample(ProcessSample{Timestamp: time.Now(), PID: 1, CreateTime: 1, Name: "Gitlab-RUNNER", IsActive: true})
+	if got := len(hs.QueryHistory("name", "RuNNer")); got != 1 {
+		t.Fatalf("expected 1 match, got %d", got)
+	}
+}

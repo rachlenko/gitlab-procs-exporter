@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -1567,4 +1568,56 @@ func TestCollectorRefreshesLabelsWhenCmdlineChangesForSameKey(t *testing.T) {
 	if strings.Contains(got, "sh -c old") || !strings.Contains(got, "python new.py") {
 		t.Errorf("labels not refreshed after exec: %q", got)
 	}
+}
+
+// TestCollectConcurrentWithStoreWrites runs under -race: Collect must stay safe
+// while the scraper adds samples and marks PIDs inactive.
+func TestCollectConcurrentWithStoreWrites(t *testing.T) {
+	store := NewHistoryStore()
+	pc := NewProcessCollector(store)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			pid := int32(i%50 + 1)
+			store.AddSample(ProcessSample{
+				Timestamp: time.Now(), PID: pid, CreateTime: int64(pid),
+				Name: fmt.Sprintf("proc-%d", pid), IsActive: true,
+			})
+			if i%10 == 0 {
+				store.MarkInactive(map[int32]bool{pid: true})
+			}
+		}
+	}()
+
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				ch := make(chan prometheus.Metric, 1024)
+				done := make(chan struct{})
+				go func() {
+					for range ch {
+					}
+					close(done)
+				}()
+				pc.Collect(ch)
+				close(ch)
+				<-done
+			}
+		}()
+	}
+
+	time.Sleep(200 * time.Millisecond)
+	close(stop)
+	wg.Wait()
 }

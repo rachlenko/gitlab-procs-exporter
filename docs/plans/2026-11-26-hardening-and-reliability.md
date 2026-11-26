@@ -114,11 +114,11 @@ Findings: PID reuse leaves the old sample `is_active`; unreadable reused PID kee
 **Files:**
 - Modify: `exporter/collector.go`, `exporter/collector_test.go`, `exporter/history.go`, `exporter/history_test.go`
 
-- [ ] 1. In `Collect`, build the metric slice under `labelMu` (with `defer`/scoped unlock) and send to `ch` after unlocking. Metric output must be byte-identical (existing golden tests stay green).
-- [ ] 2. Add a race test running `Collect` concurrently with `AddSample`/`MarkInactive` under `-race`.
-- [ ] 3. `QueryHistory`: lowercase the needle once, avoid per-key `ToLower` allocation where possible, and add a documented cap on returned timelines. Benchmark before/after (`go test -bench`), record numbers in the commit body.
-- [ ] 4. Delete unreachable `shannonEntropyFallback` after confirming no callers.
-- [ ] 5. Run: `go test -race ./exporter/ && make lint`.
+- [x] 1. In `Collect`, build the metric slice under `labelMu` (with `defer`/scoped unlock) and send to `ch` after unlocking. Metric output must be byte-identical (existing golden tests stay green).
+- [x] 2. Add a race test running `Collect` concurrently with `AddSample`/`MarkInactive` under `-race`.
+- [x] 3. `QueryHistory`: lowercase the needle once, avoid per-key `ToLower` allocation where possible, and add a documented cap on returned timelines. Benchmark before/after (`go test -bench`), record numbers in the commit body.
+- [x] 4. Delete unreachable `shannonEntropyFallback` after confirming no callers. (skipped - it is called by shannonEntropy for non-ASCII input and covered by TestShannonEntropy; only unreachable from IsSecretValue, so deleting would change tested behaviour)
+- [x] 5. Run: `go test -race ./exporter/ && make lint`.
 
 ### Task 7: Kubelet client robustness and TLS (HIGH/MEDIUM)
 
