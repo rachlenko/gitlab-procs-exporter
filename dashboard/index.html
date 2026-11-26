@@ -685,13 +685,22 @@
                 const statusClass = p.is_active ? 'badge-active' : 'badge-inactive';
                 const statusText = p.is_active ? 'ACTIVE' : 'EXITED';
 
-                item.innerHTML = `
-                    <div class="proc-info">
-                        <span class="proc-name" title="${p.name}">${p.name}</span>
-                        <span class="proc-pid">PID: ${p.pid}</span>
-                    </div>
-                    <span class="proc-badge ${statusClass}">${statusText}</span>
-                `;
+                const info = document.createElement("div");
+                info.className = "proc-info";
+                const nameEl = document.createElement("span");
+                nameEl.className = "proc-name";
+                nameEl.setAttribute("title", String(p.name));
+                nameEl.textContent = String(p.name);
+                const pidEl = document.createElement("span");
+                pidEl.className = "proc-pid";
+                pidEl.textContent = `PID: ${Number(p.pid)}`;
+                info.appendChild(nameEl);
+                info.appendChild(pidEl);
+                const badge = document.createElement("span");
+                badge.className = `proc-badge ${statusClass}`;
+                badge.textContent = statusText;
+                item.appendChild(info);
+                item.appendChild(badge);
                 container.appendChild(item);
             });
 
@@ -815,7 +824,7 @@
                 const val = environ[k];
                 const tr = document.createElement("tr");
 
-                const isRedacted = val === "[REDACTED]" || val.includes("[REDACTED]");
+                const isRedacted = typeof val === "string" && val.includes("[REDACTED]");
                 const valueHTML = isRedacted 
                     ? `<span class="env-redacted">[REDACTED / SECRET]</span>` 
                     : `<span class="env-val">${escapeHTML(val)}</span>`;
@@ -933,8 +942,8 @@
         }
 
         // HTML escaping utility
-        function escapeHTML(str) {
-            return str
+        function escapeHTML(value) {
+            return String(value === null || value === undefined ? "" : value)
                 .replace(/&/g, "&amp;")
                 .replace(/</g, "&lt;")
                 .replace(/>/g, "&gt;")

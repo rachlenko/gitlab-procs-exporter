@@ -44,11 +44,11 @@ on CI hosts.
 - Modify: `main.go` (security headers middleware)
 - Modify: `main_test.go`
 
-- [ ] 1. Replace the `innerHTML` construction of process list items with DOM node creation using `textContent` / `setAttribute`, or run every interpolated value through the existing `escapeHTML`. Audit every other `innerHTML` use (lines ~670, 699, 804-824) for untrusted interpolation.
-- [ ] 2. Make `escapeHTML` also escape quotes, and make the env redaction check tolerate non-string values.
-- [ ] 3. Add a middleware in `main.go` setting `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` on all routes. Do NOT add a CSP that blocks the CDN scripts until Task 2 vendors them.
-- [ ] 4. In `main_test.go`, test the headers on `/`, `/metrics`, `/api/processes`; add a test that the served dashboard HTML contains no unescaped `${p.name}` pattern.
-- [ ] 5. Run: `go test -race ./... && make lint`.
+- [x] 1. Replace the `innerHTML` construction of process list items with DOM node creation using `textContent` / `setAttribute`, or run every interpolated value through the existing `escapeHTML`. Audit every other `innerHTML` use (lines ~670, 699, 804-824) for untrusted interpolation.
+- [x] 2. Make `escapeHTML` also escape quotes, and make the env redaction check tolerate non-string values.
+- [x] 3. Add a middleware in `main.go` setting `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` on all routes. Do NOT add a CSP that blocks the CDN scripts until Task 2 vendors them.
+- [x] 4. In `main_test.go`, test the headers on `/`, `/metrics`, `/api/processes`; add a test that the served dashboard HTML contains no unescaped `${p.name}` pattern.
+- [x] 5. Run: `go test -race ./... && make lint`.
 
 ### Task 2: Vendor Chart.js and fonts, add CSP (MEDIUM)
 

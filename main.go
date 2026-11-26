@@ -264,15 +264,7 @@ func run(ctx context.Context, opts *cliOptions) error {
 	}
 
 	// Configure HTTP Routes
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", serveDashboard)
-	mux.Handle("/metrics", promhttp.Handler())
-	mux.HandleFunc("/api/processes", func(w http.ResponseWriter, r *http.Request) {
-		serveAPIProcesses(w, r, store, redactKeySubstrings)
-	})
-	mux.HandleFunc("/api/history", func(w http.ResponseWriter, r *http.Request) {
-		serveAPIHistory(w, r, store, redactKeySubstrings)
-	})
+	handler := newHandler(store, redactKeySubstrings)
 
 	log.Printf("Starting GitLab Process History Exporter %s on :%d", version(), opts.port)        //nolint:gosec // G706: port is an operator-supplied flag
 	log.Printf("Embedded web dashboard available at http://localhost:%d/", opts.port)             //nolint:gosec // G706: port is an operator-supplied flag
@@ -280,7 +272,7 @@ func run(ctx context.Context, opts *cliOptions) error {
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", opts.port),
-		Handler:           mux,
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -316,6 +308,31 @@ func version() string {
 		return info.Main.Version
 	}
 	return revision
+}
+
+// newHandler builds the HTTP routes wrapped in the security headers middleware.
+func newHandler(store *exporter.HistoryStore, redactKeySubstrings []string) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", serveDashboard)
+	mux.Handle("/metrics", promhttp.Handler())
+	mux.HandleFunc("/api/processes", func(w http.ResponseWriter, r *http.Request) {
+		serveAPIProcesses(w, r, store, redactKeySubstrings)
+	})
+	mux.HandleFunc("/api/history", func(w http.ResponseWriter, r *http.Request) {
+		serveAPIHistory(w, r, store, redactKeySubstrings)
+	})
+	return securityHeaders(mux)
+}
+
+// securityHeaders sets baseline hardening headers on every response.
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(w, r)
+	})
 }
 
 func serveDashboard(w http.ResponseWriter, r *http.Request) {

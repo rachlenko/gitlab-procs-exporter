@@ -699,3 +699,41 @@ func TestResolveAction(t *testing.T) {
 		})
 	}
 }
+
+func TestSecurityHeadersOnAllRoutes(t *testing.T) {
+	// Arrange
+	h := newHandler(exporter.NewHistoryStore(), nil)
+	want := map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"X-Frame-Options":        "DENY",
+		"Referrer-Policy":        "no-referrer",
+	}
+	for _, path := range []string{"/", "/metrics", "/api/processes"} {
+		// Act
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, httptest.NewRequestWithContext(context.Background(), "GET", path, nil))
+
+		// Assert
+		for k, v := range want {
+			if got := rr.Header().Get(k); got != v {
+				t.Errorf("%s: header %s = %q, want %q", path, k, got, v)
+			}
+		}
+	}
+}
+
+func TestDashboardHasNoUnescapedProcessName(t *testing.T) {
+	// Arrange
+	rr := httptest.NewRecorder()
+
+	// Act
+	serveDashboard(rr, httptest.NewRequestWithContext(context.Background(), "GET", "/", nil))
+
+	// Assert
+	body := rr.Body.String()
+	for _, bad := range []string{"${p.name}", "title=\"${p."} {
+		if strings.Contains(body, bad) {
+			t.Errorf("dashboard interpolates untrusted value into HTML: %q", bad)
+		}
+	}
+}
