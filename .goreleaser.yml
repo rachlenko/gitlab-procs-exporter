@@ -67,6 +67,7 @@ nfpms:
     ids:
       - gitlab-procs-exporter
       - jobreport
+      - jobreport-web
     vendor: rachlenko
     homepage: https://github.com/rachlenko/gitlab-procs-exporter
     maintainer: Evgeny Rachlenko <evgeny.rachlenko@gmail.com>

@@ -25,3 +25,6 @@ We prefer clear, descriptive commit messages. When possible, follow the [Convent
 * `feat: add environment variable search filter`
 * `fix: prevent potential race condition during scrapers teardown`
 * `docs: update setup instructions in README.md`
+
+## Plan Documents
+Implementation plans live under `docs/plans/` (active) and `docs/superpowers/plans/` (older, superseded layout). Once a plan is fully implemented, move it to a `completed/` subdirectory next to it (`docs/plans/completed/` or `docs/superpowers/plans/completed/`). New plans go in `docs/plans/`.

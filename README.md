@@ -101,7 +101,12 @@ You can control the interval at which the background scraper sweeps system proce
 ### Binding Address and Shutdown
 By default the exporter listens on all interfaces (`:<port>`). Use `--listen-address=HOST:PORT` (for example `--listen-address=127.0.0.1:8000`) to bind a specific address; when set it takes precedence over `--port`. The HTTP server enforces read, write and idle timeouts, the JSON APIs (`/api/processes`, `/api/history`) accept only `GET`/`HEAD`, and `SIGINT`/`SIGTERM` trigger a graceful shutdown that waits for the scraper goroutines.
 
-*Note: Accessing full I/O statistics and other users' environment variables requires root privileges. Run with `sudo` in production:*
+Inside Kubernetes the kubelet client is tuned with `--kubelet-ca-file` and `--kubelet-insecure` (see [TLS](#tls)).
+
+#### Redaction on the JSON APIs
+`/api/processes` and `/api/history` pass every `environ` through the same secret scrubber as `/metrics` (sensitive keys and token-shaped values become `[REDACTED]`, over-long values are replaced whole by a truncation marker) and additionally redact secrets in `cmdline` (secret flags such as `--token=...`, `-p<value>`, `Authorization`/`Bearer` arguments and token-shaped tokens). The `/metrics` `cmdline` label is unchanged and keeps its prefix + fingerprint contract.
+
+*Note: Reading `/proc/<pid>/environ` and `/proc/<pid>/io` of other users' processes requires root (or `CAP_SYS_PTRACE` + `CAP_DAC_READ_SEARCH`); without it those fields are empty for foreign processes. Run with `sudo` in production:*
 ```bash
 sudo ./gitlab-procs-exporter --port=8000 --interval=1m
 ```
@@ -138,7 +143,7 @@ flags (`-addr`, `-store`, `-debug`) and the internal-tool/SSRF caveat.
 You can run the exporter directly from PowerShell or Command Prompt for ad-hoc debugging or foreground execution:
 
 ```powershell
-# Run interactively with default settings (port 8000, 1m scrape interval)
+# Run interactively with default settings (port 8000, 10s scrape interval)
 .\gitlab-procs-exporter.exe --port=8000 --interval=1m
 
 # Run with an optional YAML configuration file
@@ -168,7 +173,7 @@ Supported deployment flags:
 - `--service-user`: Account under which the service runs (default: `LocalSystem` / `NT AUTHORITY\SYSTEM`).
 - `--port`: Port to listen on (default: `8000`, range 1-65535).
 - `--listen-address`: Full `host:port` to bind (default: all interfaces on `--port`).
-- `--interval`: Process scraping frequency (default: `1m`).
+- `--interval`: Process scraping frequency (default: `10s`).
 - `--config`: Optional path to a YAML configuration file.
 
 When installed, the service is registered with:

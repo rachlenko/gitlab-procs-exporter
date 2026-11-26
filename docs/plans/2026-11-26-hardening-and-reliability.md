@@ -210,16 +210,16 @@ Measure first; keep only changes that show a win in benchmarks.
 - Modify: `Makefile`, `.goreleaser.yml`, `e2e_test.sh`, `README.md`, `CLAUDE.md`, `CONTRIBUTING.md`
 - Move: stale plans under `docs/superpowers/plans/`
 
-- [ ] 1. Makefile: remove the duplicate `race` target; stop `make test` from running `go clean -testcache` every time (add a separate `make test-nocache` if wanted); pin the `tools` versions instead of `@latest`; add `make e2e` building first and running `e2e_test.sh`.
-- [ ] 2. `e2e_test.sh`: honour a `BINARY` env var (default `.bin/gitlab-procs-exporter`).
-- [ ] 3. `.goreleaser.yml`: include `jobreport-web` in nfpms deb/rpm `ids`, or state explicitly in README why not. Verify with `goreleaser check` if installed.
-- [ ] 4. README: fix the Windows service `--interval` default text (code default is 10s); document the new flags (`--listen-address`, `--kubelet-ca-file`), the redaction behaviour, and the root requirement for `/proc/*/environ`.
-- [ ] 5. CLAUDE.md: add `exporter/kube.go` (KubeletClient, KubeStore, quantity parsing) to the architecture list; note the Windows build for `internal/jobreport` and `cmd/jobreport-web`; add the cmdline-redaction invariant from Task 3.
-- [ ] 6. Move the five fully-implemented plans in `docs/superpowers/plans/` (dpkg lifecycle, configurable environ filters, kubernetes metrics, systemd config flag, goreleaser docker image) to `docs/superpowers/plans/completed/` after spot-checking each is implemented; consolidate with `docs/plans/completed/` by documenting the single convention in CONTRIBUTING.md.
-- [ ] 7. Final gate: `make test && make lint && make build-windows`.
+- [x] 1. Makefile: remove the duplicate `race` target; stop `make test` from running `go clean -testcache` every time (add a separate `make test-nocache` if wanted); pin the `tools` versions instead of `@latest`; add `make e2e` building first and running `e2e_test.sh`.
+- [x] 2. `e2e_test.sh`: honour a `BINARY` env var (default `.bin/gitlab-procs-exporter`).
+- [x] 3. `.goreleaser.yml`: include `jobreport-web` in nfpms deb/rpm `ids`, or state explicitly in README why not. Verify with `goreleaser check` if installed.
+- [x] 4. README: fix the Windows service `--interval` default text (code default is 10s); document the new flags (`--listen-address`, `--kubelet-ca-file`), the redaction behaviour, and the root requirement for `/proc/*/environ`.
+- [x] 5. CLAUDE.md: add `exporter/kube.go` (KubeletClient, KubeStore, quantity parsing) to the architecture list; note the Windows build for `internal/jobreport` and `cmd/jobreport-web`; add the cmdline-redaction invariant from Task 3.
+- [x] 6. Move the five fully-implemented plans in `docs/superpowers/plans/` (dpkg lifecycle, configurable environ filters, kubernetes metrics, systemd config flag, goreleaser docker image) to `docs/superpowers/plans/completed/` after spot-checking each is implemented; consolidate with `docs/plans/completed/` by documenting the single convention in CONTRIBUTING.md.
+- [x] 7. Final gate: `make test && make lint && make build-windows`.
 
 ## Success criteria
 
-- [ ] All tasks above are `[x]` and the final gate (`make test`, `make lint`, `make build-windows`) is green.
-- [ ] No change to exported metric names/labels or JSON API shape (existing golden/contract tests unchanged).
-- [ ] `go test -race -cover ./...` shows the coverage targets from Task 11 and deploy >= 70%.
+- [x] All tasks above are `[x]` and the final gate (`make test`, `make lint`, `make build-windows`) is green.
+- [x] No change to exported metric names/labels or JSON API shape (existing golden/contract tests unchanged).
+- [x] `go test -race -cover ./...` shows the coverage targets from Task 11 and deploy >= 70%.

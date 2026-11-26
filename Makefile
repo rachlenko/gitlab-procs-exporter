@@ -38,13 +38,21 @@ build-windows:
 
 # Run tests with coverage and exclude mocks
 test:
-	go clean -testcache
 	go test -race -coverprofile=coverage.out ./...
 	@if [ -f coverage.out ]; then \
 		grep -v "_mock.go" coverage.out | grep -v "mocks" > coverage_no_mocks.out 2>/dev/null || true; \
 		go tool cover -func=coverage_no_mocks.out; \
 		rm -f coverage.out coverage_no_mocks.out; \
 	fi
+
+# Same as test, but discards cached results first.
+test-nocache:
+	go clean -testcache
+	$(MAKE) test
+
+# Build the exporter, then run the end-to-end script against it.
+e2e: build
+	BINARY=.bin/gitlab-procs-exporter bash ./e2e_test.sh
 
 # Run golangci-lint
 lint:
@@ -53,7 +61,7 @@ lint:
 # Install the developer tools fmt depends on. They are not vendored and not
 # needed to build or test, so this is a separate opt-in step.
 tools:
-	go install golang.org/x/tools/cmd/goimports@latest
+	go install golang.org/x/tools/cmd/goimports@v0.27.0
 
 # Format go files and group imports.
 # The goimports check runs BEFORE gofmt on purpose: without it a machine missing
@@ -68,10 +76,6 @@ fmt:
 	}
 	gofmt -s -w $$(find . -type f -name "*.go" -not -path "./vendor/*" -not -path "**/mocks/*")
 	goimports -w $$(find . -type f -name "*.go" -not -path "./vendor/*" -not -path "**/mocks/*")
-
-# Run tests with race conditions only
-race:
-	go test -race -timeout=60s ./...
 
 version:
 	@echo "branch: $(BRANCH), hash: $(HASH), timestamp: $(TIMESTAMP)"
@@ -114,4 +118,4 @@ release: test
 	 git push origin "$$version"; \
 	 echo "==> pushed $$version; CI will build the release artifacts"
 
-.PHONY: all build build-jobreport build-jobreport-web build-jobreport-linux build-windows test lint fmt tools race version release
+.PHONY: all build build-jobreport build-jobreport-web build-jobreport-linux build-windows test test-nocache e2e lint fmt tools version release
