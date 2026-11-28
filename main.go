@@ -27,6 +27,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/shirou/gopsutil/v3/cpu"
 	"github.com/shirou/gopsutil/v3/process"
 )
 
@@ -633,7 +634,7 @@ type procEntry struct {
 
 // cpuPercent returns the CPU percent since the previous call (0 on the first),
 // matching gopsutil's Percent(0): delta CPU seconds / delta wall seconds * 100.
-// total is cpu.TimesStat.Total(), the same quantity Percent(0) differences.
+// total is totalCPUSeconds(times), the same quantity Percent(0) differences.
 func (e *procEntry) cpuPercent(total float64, now time.Time) float64 {
 	prevTotal, prevAt := e.lastCPUTotal, e.lastCPUAt
 	e.lastCPUTotal, e.lastCPUAt = total, now
@@ -761,7 +762,7 @@ func scrapePids(store *exporter.HistoryStore, procCache map[int32]*procEntry, pi
 		var cpuSeconds, cpuUsage float64
 		if times, err := p.Times(); err == nil && times != nil {
 			cpuSeconds = times.User + times.System
-			cpuUsage = entry.cpuPercent(times.Total(), now)
+			cpuUsage = entry.cpuPercent(totalCPUSeconds(times), now)
 		}
 
 		// Memory RSS and VMS
@@ -830,4 +831,12 @@ func scrapePids(store *exporter.HistoryStore, procCache map[int32]*procEntry, pi
 			delete(procCache, pid)
 		}
 	}
+}
+
+// totalCPUSeconds sums every field of a TimesStat. It replicates the
+// deprecated cpu.TimesStat.Total(), which is what gopsutil's Percent(0)
+// differences, so the computed CPU percent stays numerically equivalent.
+func totalCPUSeconds(t *cpu.TimesStat) float64 {
+	return t.User + t.System + t.Idle + t.Nice + t.Iowait + t.Irq +
+		t.Softirq + t.Steal + t.Guest + t.GuestNice
 }

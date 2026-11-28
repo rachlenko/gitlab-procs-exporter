@@ -1178,7 +1178,7 @@ func TestProcEntryCPUPercentMatchesGopsutil(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e.cpuPercent(times.Total(), time.Now())
+		e.cpuPercent(totalCPUSeconds(times), time.Now())
 		if _, err := p.Percent(0); err != nil {
 			t.Fatal(err)
 		}
@@ -1196,7 +1196,7 @@ func TestProcEntryCPUPercentMatchesGopsutil(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mine := e.cpuPercent(times.Total(), time.Now())
+	mine := e.cpuPercent(totalCPUSeconds(times), time.Now())
 	theirs, err := p.Percent(0)
 	if err != nil {
 		t.Fatal(err)
